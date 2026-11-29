@@ -102,7 +102,7 @@ class PtySession:
         self.core.resize(rows, cols)
 
     async def terminate(self, force:bool=False)->bool:
-        "Send `SIGHUP`, `SIGCONT`, `SIGINT`, and `SIGTERM` in turn, escalating to `SIGKILL` when `force=True`."
+        "Send `SIGHUP`, `SIGCONT`, `SIGINT`, and `SIGTERM` in turn, escalating to `SIGKILL` when `force=True`; return `True` once the child has exited."
         return await asyncio.to_thread(self.core.terminate, force)
 
     def kill(self, sig:int=signal.SIGTERM)->None:

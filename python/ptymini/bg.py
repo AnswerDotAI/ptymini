@@ -163,7 +163,10 @@ def poll(
     return _lookup(sid).poll(wait_ms, max_output_bytes, until, settle_ms)
 
 
-def read(sid:int, max_output_bytes:int=DEFAULT_MAX_OUTPUT_BYTES)->PollResult:
+def read(
+    sid:int,  # Session ID from `start_bgterm`
+    max_output_bytes:int=DEFAULT_MAX_OUTPUT_BYTES,  # Page size cap on returned bytes; None returns everything unread
+)->PollResult:
     "Return unread session output immediately."
     return _lookup(sid).read(max_output_bytes)
 
@@ -241,7 +244,10 @@ class Session:
     ```
     """
 
-    def __init__(self, sid:int, close_on_exit:bool=True):
+    def __init__(self,
+        sid:int,                 # Session ID from `start_bgterm`
+        close_on_exit:bool=True, # Close the session when a `with` block exits?
+    ):
         self.sid = int(sid)
         self.close_on_exit = close_on_exit
         self._closed = False
@@ -262,7 +268,10 @@ class Session:
         return cls(start_bgterm(cmd, cwd, env, shell, encoding, errors, max_buffer_bytes, term), close_on_exit)
 
     @classmethod
-    def open(cls, sid:int, close_on_exit:bool=False)->Session:
+    def open(cls,
+        sid:int,                  # Existing session ID to wrap
+        close_on_exit:bool=False, # Close the session when a `with` block exits?
+    )->Session:
         "Wrap an existing session ID (verifying it is registered)."
         _lookup(sid)
         return cls(sid, close_on_exit)
@@ -304,7 +313,9 @@ class Session:
         "Wait for unread output from this session, then return it."
         return poll(self.sid, wait_ms, max_output_bytes, until, settle_ms)
 
-    def read(self, max_output_bytes:int=DEFAULT_MAX_OUTPUT_BYTES)->PollResult:
+    def read(self,
+        max_output_bytes:int=DEFAULT_MAX_OUTPUT_BYTES,  # Page size cap on returned bytes; None returns everything unread
+    )->PollResult:
         "Return unread output from this session immediately."
         return read(self.sid, max_output_bytes)
 
@@ -320,7 +331,10 @@ class Session:
         "Send `SIGKILL` to this session child process."
         kill(self.sid)
 
-    def close(self, terminate:bool=True, kill_after_ms:int=1000)->None:
+    def close(self,
+        terminate:bool=True,    # Ask the child to exit (`SIGTERM`, then `SIGKILL`) before closing?
+        kill_after_ms:int=1000, # Ms to wait after each signal before escalating
+    )->None:
         "Close this session and make repeated closes a no-op."
         if self._closed: return
         close_bgterm(self.sid, terminate, kill_after_ms)
