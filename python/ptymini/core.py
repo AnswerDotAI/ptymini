@@ -93,28 +93,19 @@ class PtySession:
             except asyncio.TimeoutError: return False
         return True
 
-    def write(self,
-        data:bytes,  # Raw bytes to write to the PTY input
-    )->None:
+    def write(self, data:bytes)->None:
         "Write raw bytes to the PTY input."
         self.core.write(data)
 
-    def resize(self,
-        rows:int,  # New terminal height in rows
-        cols:int,  # New terminal width in columns
-    )->None:
+    def resize(self, rows:int, cols:int)->None:
         "Resize the PTY window and notify the child process."
         self.core.resize(rows, cols)
 
-    async def terminate(self,
-        force:bool=False,  # Send `SIGKILL` if graceful signals do not stop the child?
-    )->bool:               # True once the child process has exited
+    async def terminate(self, force:bool=False)->bool:
         "Send `SIGHUP`, `SIGCONT`, `SIGINT`, and `SIGTERM` in turn, escalating to `SIGKILL` when `force=True`."
         return await asyncio.to_thread(self.core.terminate, force)
 
-    def kill(self,
-        sig:int=signal.SIGTERM,  # Signal number to send to the child process
-    )->None:
+    def kill(self, sig:int=signal.SIGTERM)->None:
         "Send a signal directly to the child process."
         self.core.kill(sig)
 
@@ -133,9 +124,7 @@ class PtySession:
         return self.core
 
     @property
-    def alive(self)->bool:
-        "True while the child process is still running."
-        return self.core.alive
+    def alive(self)->bool: return self.core.alive
 
     @property
     def exit_code(self)->int | None:
@@ -215,9 +204,7 @@ class PtyRegistry:
         self.terms[name] = t
         return t
 
-    def get(self,
-        name:str,  # Registered session name
-    )->PtySession | None:
+    def get(self, name:str)->PtySession | None:
         "Return the session registered under `name`, or `None` if absent."
         return self.terms.get(name)
 
@@ -225,9 +212,7 @@ class PtyRegistry:
         "Return active `PtySession` instances in the registry."
         return self.terms.values()
 
-    async def delete(self,
-        name:str,  # Registered session name to remove and terminate
-    )->None:
+    async def delete(self, name:str)->None:
         "Remove session `name` from the registry and force-terminate it."
         t = self.terms.pop(name)
         await t.terminate(force=True)
@@ -253,10 +238,7 @@ class PtyRegistry:
     async def __aexit__(self, *exc): await self.shutdown()
 
 
-async def cull_loop(
-    reg:PtyRegistry,     # Registry to sweep for inactive sessions
-    interval:float=300,  # Seconds between sweeps
-)->None:
+async def cull_loop(reg:PtyRegistry, interval:float=300)->None:
     "Periodically call `reg.cull()` every `interval` seconds; run as a background asyncio task."
     while True:
         await asyncio.sleep(interval)

@@ -163,19 +163,13 @@ def poll(
     return _lookup(sid).poll(wait_ms, max_output_bytes, until, settle_ms)
 
 
-def read(
-    sid:int,  # Session ID from `start_bgterm`
-    max_output_bytes:int=DEFAULT_MAX_OUTPUT_BYTES,  # Page size cap on returned bytes; None returns everything unread
-)->PollResult:
+def read(sid:int, max_output_bytes:int=DEFAULT_MAX_OUTPUT_BYTES)->PollResult:
     "Return unread session output immediately."
     return _lookup(sid).read(max_output_bytes)
 
 
-def wait(
-    sid:int,              # Session ID from `start_bgterm`
-    timeout_ms:int=None,  # Max ms to wait; None waits indefinitely
-)->int | None:            # Exit code (negative for signal), or `None` on timeout
-    "Wait for a session to exit and return its exit code."
+def wait(sid:int, timeout_ms:int=None)->int | None:
+    "Wait up to `timeout_ms` (or indefinitely) for a session to exit; returns exit code (negative for signal) or `None` on timeout."
     return _lookup(sid).wait(timeout_ms)
 
 
@@ -187,16 +181,12 @@ def list_sessions()->tuple[int, ...]:
     with _REGISTRY_LOCK: return tuple(sorted(_SESSIONS))
 
 
-def terminate(
-    sid:int,  # Session ID from `start_bgterm`
-)->None:
+def terminate(sid:int)->None:
     "Send `SIGTERM` to the session child process (no-op if already exited)."
     _lookup(sid).terminate()
 
 
-def kill(
-    sid:int,  # Session ID from `start_bgterm`
-)->None:
+def kill(sid:int)->None:
     "Send `SIGKILL` to the session child process (no-op if already exited)."
     _lookup(sid).kill()
 
@@ -251,10 +241,7 @@ class Session:
     ```
     """
 
-    def __init__(self,
-        sid:int,                 # Session ID from `start_bgterm`
-        close_on_exit:bool=True, # Close the session when a `with` block exits?
-    ):
+    def __init__(self, sid:int, close_on_exit:bool=True):
         self.sid = int(sid)
         self.close_on_exit = close_on_exit
         self._closed = False
@@ -275,10 +262,7 @@ class Session:
         return cls(start_bgterm(cmd, cwd, env, shell, encoding, errors, max_buffer_bytes, term), close_on_exit)
 
     @classmethod
-    def open(cls,
-        sid:int,                  # Existing session ID to wrap
-        close_on_exit:bool=False, # Close the session when a `with` block exits?
-    )->Session:
+    def open(cls, sid:int, close_on_exit:bool=False)->Session:
         "Wrap an existing session ID (verifying it is registered)."
         _lookup(sid)
         return cls(sid, close_on_exit)
@@ -320,16 +304,12 @@ class Session:
         "Wait for unread output from this session, then return it."
         return poll(self.sid, wait_ms, max_output_bytes, until, settle_ms)
 
-    def read(self,
-        max_output_bytes:int=DEFAULT_MAX_OUTPUT_BYTES,  # Page size cap on returned bytes; None returns everything unread
-    )->PollResult:
+    def read(self, max_output_bytes:int=DEFAULT_MAX_OUTPUT_BYTES)->PollResult:
         "Return unread output from this session immediately."
         return read(self.sid, max_output_bytes)
 
-    def wait(self,
-        timeout_ms:int=None,  # Max ms to wait; None waits indefinitely
-    )->int | None:            # Exit code (negative for signal), or `None` on timeout
-        "Wait for this session to exit and return its exit code."
+    def wait(self, timeout_ms:int=None)->int | None:
+        "Wait up to `timeout_ms` (or indefinitely) for this session to exit; returns exit code (negative for signal) or `None` on timeout."
         return wait(self.sid, timeout_ms)
 
     def terminate(self)->None:
@@ -340,10 +320,7 @@ class Session:
         "Send `SIGKILL` to this session child process."
         kill(self.sid)
 
-    def close(self,
-        terminate:bool=True,    # Ask the child to exit (`SIGTERM`, then `SIGKILL`) before closing?
-        kill_after_ms:int=1000, # Ms to wait after each signal before escalating
-    )->None:
+    def close(self, terminate:bool=True, kill_after_ms:int=1000)->None:
         "Close this session and make repeated closes a no-op."
         if self._closed: return
         close_bgterm(self.sid, terminate, kill_after_ms)
