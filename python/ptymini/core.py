@@ -2,10 +2,7 @@ r"""Asyncio PTY sessions, offset-tracked output rings, and named session registr
 
 `PtySession` wraps a Rust PTY reader thread (`ptymini._core.PtyCore`) and bounded byte `Ring` behind an asyncio API, scheduling change notifications on the running loop via `call_soon_threadsafe`. One session supports both streaming consumers (`attach`, which replays scrollback and yields live bytes) and offset-paged cursor consumers (`read_from` and `wait_change`). Import `ptymini.core` explicitly (`ptymini` does not re-export it at top level).
 
-```python
-import asyncio
-from ptymini.core import PtySession
-
+```{python}
 async with PtySession(["python3", "-i"]) as sess:
     sess.write(b"2 + 2\n")
     async for chunk in sess.attach():

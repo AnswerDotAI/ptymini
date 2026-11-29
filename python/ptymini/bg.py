@@ -2,11 +2,9 @@ r"""Synchronous, cursor-paged PTY sessions for scripts, kernel tools, and LLM ag
 
 `ptymini.bg` calls the Rust PTY core directly with the GIL released and requires no asyncio event loop. Sessions live in-process and end when the Python process exits. Import `ptymini.bg` explicitly (`ptymini` does not re-export it at top level).
 
-```python
-from ptymini.bg import close_bgterm, start_bgterm, write_stdin
-
+```{python}
 sid = start_bgterm("python3 -q")
-res = write_stdin(sid, "print(6 * 7)\n", wait_ms=500, until=r"42")
+res = write_stdin(sid, "print(6 * 7)\n", wait_ms=2000, until=r"42")
 print(res.text)
 close_bgterm(sid)
 ```
@@ -217,10 +215,36 @@ def close_bgterm(
 """## Object wrapper and results"""
 
 
+class PollResult(BasicRepr):
+    "Unread output, cursor offsets, drop counts, and process status returned by `write_stdin`, `poll`, or `read`."
+    def __init__(self,
+        text:str, # `data` decoded with the session's encoding
+        data:bytes, # The unread bytes returned by this call
+        start_offset:int, # Absolute offset of the first returned byte
+        end_offset:int, # Absolute offset just past the last returned byte (the new cursor)
+        buffer_start_offset:int, # Absolute offset of the oldest byte the ring retains
+        buffer_end_offset:int, # Total bytes the session has ever output
+        bytes_returned:int, # Length of `data`
+        remaining_bytes:int, # Unread bytes still in the ring after this page
+        dropped_bytes:int, # Unread bytes lost to ring trimming before this read
+        running:bool, # Was the child still alive at read time?
+        exit_code:int|None, # Exit code once dead (negative: terminating signal number)
+    ): store_attr()
+
+    @property
+    def truncated(self)->bool:
+        "True when output was paged (`remaining_bytes > 0`) or older unread bytes were dropped (`dropped_bytes > 0`)."
+        return self.remaining_bytes > 0 or self.dropped_bytes > 0
+
+
+class BgtermError(RuntimeError):
+    "Raised when a bgterm session cannot be started, found, or controlled."
+
+
 class Session:
     r"""Context-manager wrapper around the `sid`-based bgterm API.
 
-    ```python
+    ```{python}
     with Session.start(["/bin/sh"]) as sess:
         out = sess.write_stdin("echo ready\n", wait_ms=500, until="ready")
         assert out.running
@@ -324,29 +348,3 @@ class Session:
         if self._closed: return
         close_bgterm(self.sid, terminate, kill_after_ms)
         self._closed = True
-
-
-class PollResult(BasicRepr):
-    "Unread output, cursor offsets, drop counts, and process status returned by `write_stdin`, `poll`, or `read`."
-    def __init__(self,
-        text:str, # `data` decoded with the session's encoding
-        data:bytes, # The unread bytes returned by this call
-        start_offset:int, # Absolute offset of the first returned byte
-        end_offset:int, # Absolute offset just past the last returned byte (the new cursor)
-        buffer_start_offset:int, # Absolute offset of the oldest byte the ring retains
-        buffer_end_offset:int, # Total bytes the session has ever output
-        bytes_returned:int, # Length of `data`
-        remaining_bytes:int, # Unread bytes still in the ring after this page
-        dropped_bytes:int, # Unread bytes lost to ring trimming before this read
-        running:bool, # Was the child still alive at read time?
-        exit_code:int|None, # Exit code once dead (negative: terminating signal number)
-    ): store_attr()
-
-    @property
-    def truncated(self)->bool:
-        "True when output was paged (`remaining_bytes > 0`) or older unread bytes were dropped (`dropped_bytes > 0`)."
-        return self.remaining_bytes > 0 or self.dropped_bytes > 0
-
-
-class BgtermError(RuntimeError):
-    "Raised when a bgterm session cannot be started, found, or controlled."
