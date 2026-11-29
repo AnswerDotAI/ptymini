@@ -1,22 +1,16 @@
-//! One pty process: reads land in a `Ring`, waiters wake on change, EOF reaps
-//! the exit status.
+//! One pty process: reads land in a `Ring`, waiters wake on change, EOF reaps the exit status.
 //!
-//! The core is sync and runtime-free. A dedicated reader thread pulls bytes
-//! from the pty master into the ring under a mutex; a condvar serves blocking
-//! waiters (`wait_change`, `wait`), and an optional callback hook lets an
-//! async embedding (Python asyncio, a tokio adaptor) hear about changes
-//! without the core knowing anything about event loops.
+//! The core is sync and runtime-free. A dedicated reader thread pulls bytes from the pty master into the ring under a mutex; a condvar serves blocking waiters (`wait_change`, `wait`), and an optional callback hook lets an async embedding (Python asyncio, a tokio adaptor) hear about changes without the core knowing anything about event loops.
 
 use std::collections::HashMap;
-use std::io;
-use std::fs;
-use std::path::PathBuf;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{fs, io};
 
 use crate::ring::Ring;
 
@@ -28,7 +22,7 @@ type Callback = Arc<dyn Fn() + Send + Sync>;
 
 struct Inner {
     state: Mutex<State>, cond: Condvar, callback: Mutex<Option<Callback>>, master: OwnedFd, child: Mutex<Option<Child>>, pid: i32,
-    cleanup_dirs: Mutex<Vec<PathBuf>>,
+    cleanup_dirs: Mutex<Vec<PathBuf>>
 }
 
 impl Inner {
@@ -47,9 +41,7 @@ impl Inner {
     }
 }
 
-impl Drop for Inner {
-    fn drop(&mut self) { self.cleanup(); }
-}
+impl Drop for Inner { fn drop(&mut self) { self.cleanup(); } }
 
 pub struct PtyCore { inner: Arc<Inner> }
 
@@ -84,8 +76,7 @@ impl PtyCore {
         Ok(PtyCore { inner })
     }
 
-    /// Replace the change hook, called (from the reader thread) after every
-    /// ring append and once at EOF.
+    /// Replace the change hook, called (from the reader thread) after every ring append and once at EOF.
     pub fn set_callback(&self, cb: Callback) { *self.inner.callback.lock().unwrap() = Some(cb); }
 
     pub fn write(&self, data: &[u8]) -> io::Result<()> {
@@ -117,10 +108,7 @@ impl PtyCore {
         if r < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
     }
 
-    fn kill_group(&self, sig: i32) {
-        if !self.alive() { return; }
-        unsafe { libc::kill(-self.inner.pid, sig); }
-    }
+    fn kill_group(&self, sig: i32) { if !self.alive() { return; } unsafe { libc::kill(-self.inner.pid, sig); } }
 
     /// Escalate SIGHUP/SIGCONT/SIGINT/SIGTERM, then SIGKILL if `force`.
     /// Returns true only once EOF is observed and the child is reaped (`!alive()`).
@@ -143,10 +131,7 @@ impl PtyCore {
     }
 
     /// Register a temporary directory (e.g. an rc dir) to remove once the child is reaped or `PtyCore` drops.
-    pub fn set_cleanup_dir(&self, dir: PathBuf) {
-        self.inner.cleanup_dirs.lock().unwrap().push(dir);
-        if !self.alive() { self.inner.cleanup(); }
-    }
+    pub fn set_cleanup_dir(&self, dir: PathBuf) { self.inner.cleanup_dirs.lock().unwrap().push(dir); if !self.alive() { self.inner.cleanup(); } }
 
     pub fn read_from(&self, offset: u64, max_bytes_out: Option<usize>) -> (Vec<u8>, u64, u64) {
         self.inner.state.lock().unwrap().ring.read_from(offset, max_bytes_out)
@@ -159,9 +144,7 @@ impl PtyCore {
     pub fn last_activity(&self) -> f64 { self.inner.state.lock().unwrap().last_activity }
     pub fn set_last_activity(&self, v: f64) { self.inner.state.lock().unwrap().last_activity = v; }
 
-    /// Block until `ring.end` passes `seen_end` (default: its value now) or
-    /// EOF; false on timeout. The sync twin of the Python bridge's
-    /// `wait_change`.
+    /// Block until `ring.end` passes `seen_end` (default: its value now) or EOF; false on timeout. The sync twin of the Python bridge's `wait_change`.
     pub fn wait_change(&self, seen_end: Option<u64>, timeout: Option<f64>) -> bool {
         let mut st = self.inner.state.lock().unwrap();
         let seen = seen_end.unwrap_or(st.ring.end);
@@ -179,9 +162,7 @@ impl PtyCore {
         true
     }
 
-    /// Block until the pty dies or `timeout` (seconds) elapses; the exit code
-    /// (negative: terminating signal number), or None on timeout or when the
-    /// child could not be reaped.
+    /// Block until the pty dies or `timeout` (seconds) elapses; the exit code (negative: terminating signal number), or None on timeout or when the child could not be reaped.
     pub fn wait(&self, timeout: Option<f64>) -> Option<i32> {
         let mut st = self.inner.state.lock().unwrap();
         let deadline = timeout.map(|t| Instant::now() + Duration::from_secs_f64(t.max(0.0)));

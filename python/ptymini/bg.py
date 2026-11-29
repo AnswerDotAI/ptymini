@@ -1,12 +1,25 @@
-r"""The bgterm API: sync, cursor-paged background terminal sessions
+r"""Synchronous, cursor-paged PTY sessions for scripts, kernel tools, and LLM agents.
 
-The [bgterm](https://github.com/AnswerDotAI/bgterm) package, folded in: a *sync*, sid-based API for background terminal sessions — start once, send input later, wait a bounded time, read what arrived since your last look. It is the cursor view of a pty session, for callers that live outside an event loop (kernel tools, plain scripts, an LLM deciding between actions): each call runs directly against the sync Rust core and blocks, with the GIL released while waiting, so `write_stdin(sid, "2+2\n", 500)` means what it always meant. The buffering, paging, and drop accounting are the `Ring`'s, which was extracted from bgterm in the first place. The wait parameters are `fastmux.bg`'s. `wait_ms` bounds the wait for new output. `until=` returns as soon as the accumulated text matches that regex. `settle_ms` keeps collecting until output has stopped for that long.
+`ptymini.bg` calls the Rust PTY core directly with the GIL released and requires no asyncio event loop. Sessions live in-process and end when the Python process exits. Import `ptymini.bg` explicitly (`ptymini` does not re-export it at top level).
 
-Docs: https://AnswerDotAI.github.io/ptymini/bg.html.md"""
+```python
+from ptymini.bg import close_bgterm, start_bgterm, write_stdin
 
+sid = start_bgterm("python3 -q")
+res = write_stdin(sid, "print(6 * 7)\n", wait_ms=500, until=r"42")
+print(res.text)
+close_bgterm(sid)
+```
 
-__all__ = ['DEFAULT_MAX_BUFFER_BYTES', 'DEFAULT_MAX_OUTPUT_BYTES', 'Cmd', 'BgtermError', 'PollResult', 'list_sessions',
-           'start_bgterm', 'write_stdin', 'poll', 'read', 'wait', 'terminate', 'kill', 'close_bgterm', 'Session']
+`write_stdin` and `poll` share three bounded wait parameters: `wait_ms` caps waiting for new output (or for an `until` regex match against unread text produced since the previous read), and `settle_ms` continues collecting until output pauses (up to `settle_ms` past the `wait_ms` deadline). Process exit ends any wait immediately. Unknown or unwritable sessions raise `BgtermError`, negative `max_output_bytes` or non-positive `max_buffer_bytes` raise `ValueError`, and PTY spawn failures raise `OSError`.
+"""
+# - order: 2
+# - title: Background terminal sessions
+
+from __future__ import annotations
+
+__all__ = ['DEFAULT_MAX_BUFFER_BYTES', 'DEFAULT_MAX_OUTPUT_BYTES', 'Cmd', 'start_bgterm', 'write_stdin', 'poll', 'read',
+           'wait', 'list_sessions', 'terminate', 'kill', 'close_bgterm', 'Session', 'PollResult', 'BgtermError']
 
 import itertools, os, re, signal, threading, time
 from fastcore.basics import BasicRepr, store_attr
@@ -16,29 +29,6 @@ DEFAULT_MAX_BUFFER_BYTES = 1_000_000
 DEFAULT_MAX_OUTPUT_BYTES = 65_536
 Cmd = str | list[str]
 
-class BgtermError(RuntimeError):
-    "Raised when a bgterm session cannot be started, found, or controlled."
-
-class PollResult(BasicRepr):
-    "Unread output returned by a `write_stdin()`, `poll()` or `read()` call."
-    def __init__(self,
-        text:str, # `data` decoded with the session's encoding
-        data:bytes, # The unread bytes returned by this call
-        start_offset:int, # Absolute offset of the first returned byte
-        end_offset:int, # Absolute offset just past the last returned byte (the new cursor)
-        buffer_start_offset:int, # Absolute offset of the oldest byte the ring retains
-        buffer_end_offset:int, # Total bytes the session has ever output
-        bytes_returned:int, # Length of `data`
-        remaining_bytes:int, # Unread bytes still in the ring after this page
-        dropped_bytes:int, # Unread bytes lost to ring trimming before this read
-        running:bool, # Was the child still alive at read time?
-        exit_code:int|None, # Exit code once dead (negative: terminating signal number)
-    ): store_attr()
-
-    @property
-    def truncated(self):
-        "Return whether output was paged or older unread bytes were dropped."
-        return self.remaining_bytes > 0 or self.dropped_bytes > 0
 
 class _BgSession:
     "Sync cursor facade over one Rust `PtyCore`."
@@ -123,14 +113,15 @@ _SESSIONS = {}
 _NEXT_SID = itertools.count(1)
 
 
-def _lookup(sid: int):
+def _lookup(sid:int)->_BgSession:
     try: return _SESSIONS[int(sid)]
     except KeyError as e: raise BgtermError(f"unknown bgterm session id {sid!r}") from e
 
 
-def list_sessions():
-    "List active in-process bgterm session ids."
-    with _REGISTRY_LOCK: return tuple(sorted(_SESSIONS))
+"""## Starting and driving sessions
+
+`start_bgterm` spawns a child process and returns an integer session ID (`sid`). `write_stdin`, `poll`, and `read` advance the session cursor and return a `PollResult`.
+"""
 
 
 def start_bgterm(
@@ -142,8 +133,8 @@ def start_bgterm(
     errors:str='replace',  # Decode error handling
     max_buffer_bytes:int=DEFAULT_MAX_BUFFER_BYTES,  # Ring bound: how much unread output is retained
     term:str='dumb',       # The child's `TERM`; `'dumb'` turns off colours and line editing in most programs
-):
-    "Start a PTY-backed session and return its integer session id."
+)->int:                    # Integer session ID for subsequent calls
+    "Start a PTY-backed session and return its integer session ID."
     session = _BgSession.start(cmd, cwd, env, shell, encoding, errors, max_buffer_bytes, term)
     with _REGISTRY_LOCK:
         sid = next(_NEXT_SID)
@@ -152,69 +143,92 @@ def start_bgterm(
 
 
 def write_stdin(
-    sid:int,             # Session id from `start_bgterm`
+    sid:int,             # Session ID from `start_bgterm`
     chars:str|bytes='',  # Input to write; str encodes with the session's encoding, bytes pass through
     wait_ms:int=0,       # Max ms to wait for output when none is unread (with `until`: for the match)
     max_output_bytes:int=DEFAULT_MAX_OUTPUT_BYTES,  # Page size cap on returned bytes; None returns everything unread
     until:str=None,      # Regex; return as soon as this call's accumulated unread text matches
-    settle_ms:int=0,     # Then keep collecting until output stops for this long (at most `settle_ms` past the deadline)
-):
+    settle_ms:int=0,     # Keep collecting until output stops for this long (at most `settle_ms` past the deadline)
+)->PollResult:
     "Write to a session PTY, wait as `poll` does, and return unread output."
     return _lookup(sid).write_stdin(chars, wait_ms, max_output_bytes, until, settle_ms)
 
 
 def poll(
-    sid:int,             # Session id from `start_bgterm`
+    sid:int,             # Session ID from `start_bgterm`
     wait_ms:int=0,       # Max ms to wait for output when none is unread (with `until`: for the match)
     max_output_bytes:int=DEFAULT_MAX_OUTPUT_BYTES,  # Page size cap on returned bytes; None returns everything unread
     until:str=None,      # Regex; return as soon as this call's accumulated unread text matches
-    settle_ms:int=0,     # Then keep collecting until output stops for this long (at most `settle_ms` past the deadline)
-):
+    settle_ms:int=0,     # Keep collecting until output stops for this long (at most `settle_ms` past the deadline)
+)->PollResult:
     "Wait for unread session output (or an `until` match, or settling), then return it without writing input."
     return _lookup(sid).poll(wait_ms, max_output_bytes, until, settle_ms)
 
 
 def read(
-    sid:int,  # Session id from `start_bgterm`
+    sid:int,  # Session ID from `start_bgterm`
     max_output_bytes:int=DEFAULT_MAX_OUTPUT_BYTES,  # Page size cap on returned bytes; None returns everything unread
-):
+)->PollResult:
     "Return unread session output immediately."
     return _lookup(sid).read(max_output_bytes)
 
 
 def wait(
-    sid:int,              # Session id from `start_bgterm`
+    sid:int,              # Session ID from `start_bgterm`
     timeout_ms:int=None,  # Max ms to wait; None waits indefinitely
-):
+)->int | None:            # Exit code (negative for signal), or `None` on timeout
     "Wait for a session to exit and return its exit code."
     return _lookup(sid).wait(timeout_ms)
 
 
-def terminate(sid: int):
-    "Terminate the session child process."
+"""## Lifecycle and cleanup"""
+
+
+def list_sessions()->tuple[int, ...]:
+    "List active in-process bgterm session IDs in ascending order."
+    with _REGISTRY_LOCK: return tuple(sorted(_SESSIONS))
+
+
+def terminate(
+    sid:int,  # Session ID from `start_bgterm`
+)->None:
+    "Send `SIGTERM` to the session child process (no-op if already exited)."
     _lookup(sid).terminate()
 
 
-def kill(sid: int):
-    "Kill the session child process."
+def kill(
+    sid:int,  # Session ID from `start_bgterm`
+)->None:
+    "Send `SIGKILL` to the session child process (no-op if already exited)."
     _lookup(sid).kill()
 
 
 def close_bgterm(
-    sid:int,                # Session id from `start_bgterm`
-    terminate:bool=True,    # Ask the child to exit (SIGTERM, then SIGKILL) before closing?
+    sid:int,                # Session ID from `start_bgterm`
+    terminate:bool=True,    # Ask the child to exit (`SIGTERM`, then `SIGKILL`) before closing?
     kill_after_ms:int=1000, # Ms to wait after each signal before escalating
-):
-    "Close a session and remove it from the in-process registry."
+)->None:
+    "Close a session and remove it from the in-process registry (no-op if already closed)."
     with _REGISTRY_LOCK: session = _SESSIONS.pop(int(sid), None)
     if session is None: return
     session.close(terminate, kill_after_ms)
 
+
+"""## Object wrapper and results"""
+
+
 class Session:
-    "Thin OO wrapper around the sid-based bgterm API."
+    r"""Context-manager wrapper around the `sid`-based bgterm API.
+
+    ```python
+    with Session.start(["/bin/sh"]) as sess:
+        out = sess.write_stdin("echo ready\n", wait_ms=500, until="ready")
+        assert out.running
+    ```
+    """
 
     def __init__(self,
-        sid:int,                 # Session id from `start_bgterm`
+        sid:int,                 # Session ID from `start_bgterm`
         close_on_exit:bool=True, # Close the session when a `with` block exits?
     ):
         self.sid = int(sid)
@@ -232,34 +246,34 @@ class Session:
         max_buffer_bytes:int=DEFAULT_MAX_BUFFER_BYTES,  # Ring bound: how much unread output is retained
         close_on_exit:bool=True,  # Close the session when a `with` block exits?
         term:str='dumb',       # The child's `TERM`; `'dumb'` turns off colours and line editing in most programs
-    ):
+    )->Session:
         "Start a PTY-backed session and wrap it in `Session`."
         return cls(start_bgterm(cmd, cwd, env, shell, encoding, errors, max_buffer_bytes, term), close_on_exit)
 
     @classmethod
     def open(cls,
-        sid:int,                  # An existing session id to wrap
+        sid:int,                  # Existing session ID to wrap
         close_on_exit:bool=False, # Close the session when a `with` block exits?
-    ):
-        "Wrap an existing session id."
+    )->Session:
+        "Wrap an existing session ID (verifying it is registered)."
         _lookup(sid)
         return cls(sid, close_on_exit)
 
-    def __enter__(self): return self
+    def __enter__(self)->Session: return self
 
     def __exit__(self, exc_type, exc, tb):
         if self.close_on_exit: self.close()
         return False
 
     @property
-    def running(self):
-        "Return whether the wrapped session is still running."
+    def running(self)->bool:
+        "Return whether the wrapped session is still running (`False` once closed)."
         if self._closed: return False
         return _lookup(self.sid).running
 
     @property
-    def exit_code(self):
-        "Return the wrapped session's exit code, if available."
+    def exit_code(self)->int | None:
+        "Return the wrapped session's exit code (`None` while running or once closed)."
         if self._closed: return None
         return _lookup(self.sid).exit_code
 
@@ -268,8 +282,8 @@ class Session:
         wait_ms:int=0,        # Max ms to wait for output when none is unread (with `until`: for the match)
         max_output_bytes:int=DEFAULT_MAX_OUTPUT_BYTES,  # Page size cap on returned bytes; None returns everything unread
         until:str=None,       # Regex; return as soon as this call's accumulated unread text matches
-        settle_ms:int=0,      # Then keep collecting until output stops for this long (at most `settle_ms` past the deadline)
-    ):
+        settle_ms:int=0,      # Keep collecting until output stops for this long (at most `settle_ms` past the deadline)
+    )->PollResult:
         "Write to this session PTY, wait as `poll` does, and return unread output."
         return write_stdin(self.sid, chars, wait_ms, max_output_bytes, until, settle_ms)
 
@@ -277,36 +291,62 @@ class Session:
         wait_ms:int=0,        # Max ms to wait for output when none is unread (with `until`: for the match)
         max_output_bytes:int=DEFAULT_MAX_OUTPUT_BYTES,  # Page size cap on returned bytes; None returns everything unread
         until:str=None,       # Regex; return as soon as this call's accumulated unread text matches
-        settle_ms:int=0,      # Then keep collecting until output stops for this long (at most `settle_ms` past the deadline)
-    ):
+        settle_ms:int=0,      # Keep collecting until output stops for this long (at most `settle_ms` past the deadline)
+    )->PollResult:
         "Wait for unread output from this session, then return it."
         return poll(self.sid, wait_ms, max_output_bytes, until, settle_ms)
 
     def read(self,
         max_output_bytes:int=DEFAULT_MAX_OUTPUT_BYTES,  # Page size cap on returned bytes; None returns everything unread
-    ):
+    )->PollResult:
         "Return unread output from this session immediately."
         return read(self.sid, max_output_bytes)
 
     def wait(self,
         timeout_ms:int=None,  # Max ms to wait; None waits indefinitely
-    ):
+    )->int | None:            # Exit code (negative for signal), or `None` on timeout
         "Wait for this session to exit and return its exit code."
         return wait(self.sid, timeout_ms)
 
-    def terminate(self):
-        "Terminate this session child process."
+    def terminate(self)->None:
+        "Send `SIGTERM` to this session child process."
         terminate(self.sid)
 
-    def kill(self):
-        "Kill this session child process."
+    def kill(self)->None:
+        "Send `SIGKILL` to this session child process."
         kill(self.sid)
 
     def close(self,
-        terminate:bool=True,    # Ask the child to exit (SIGTERM, then SIGKILL) before closing?
+        terminate:bool=True,    # Ask the child to exit (`SIGTERM`, then `SIGKILL`) before closing?
         kill_after_ms:int=1000, # Ms to wait after each signal before escalating
-    ):
+    )->None:
         "Close this session and make repeated closes a no-op."
         if self._closed: return
         close_bgterm(self.sid, terminate, kill_after_ms)
         self._closed = True
+
+
+class PollResult(BasicRepr):
+    "Unread output, cursor offsets, drop counts, and process status returned by `write_stdin`, `poll`, or `read`."
+    def __init__(self,
+        text:str, # `data` decoded with the session's encoding
+        data:bytes, # The unread bytes returned by this call
+        start_offset:int, # Absolute offset of the first returned byte
+        end_offset:int, # Absolute offset just past the last returned byte (the new cursor)
+        buffer_start_offset:int, # Absolute offset of the oldest byte the ring retains
+        buffer_end_offset:int, # Total bytes the session has ever output
+        bytes_returned:int, # Length of `data`
+        remaining_bytes:int, # Unread bytes still in the ring after this page
+        dropped_bytes:int, # Unread bytes lost to ring trimming before this read
+        running:bool, # Was the child still alive at read time?
+        exit_code:int|None, # Exit code once dead (negative: terminating signal number)
+    ): store_attr()
+
+    @property
+    def truncated(self)->bool:
+        "True when output was paged (`remaining_bytes > 0`) or older unread bytes were dropped (`dropped_bytes > 0`)."
+        return self.remaining_bytes > 0 or self.dropped_bytes > 0
+
+
+class BgtermError(RuntimeError):
+    "Raised when a bgterm session cannot be started, found, or controlled."

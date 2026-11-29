@@ -7,11 +7,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ptymini::PtyCore;
-use ptymini::Ring;
+use ptymini::{PtyCore, Ring};
 
-/// Bounded byte buffer with absolute offsets: `start`..`end` of the retained
-/// window, `end` = total bytes ever appended.
+/// Bounded byte buffer with absolute offsets (`start`..`end` of the retained window; `end` is total bytes ever appended).
 #[pyclass(name = "Ring")]
 struct PyRing { inner: Ring }
 
@@ -47,8 +45,7 @@ impl PyRing {
     fn __len__(&self) -> usize { self.inner.len() }
 }
 
-/// One pty process: a reader thread appends output to a ring, a change hook
-/// fires on every append and at EOF, and EOF reaps the exit status.
+/// One pty process: a reader thread appends output to a ring, a change hook fires on every append and at EOF, and EOF reaps the exit status.
 #[pyclass(name = "PtyCore", frozen)]
 struct PyPtyCore { core: PtyCore }
 
@@ -63,8 +60,7 @@ impl PyPtyCore {
         Ok(Self { core })
     }
 
-    /// Replace the change hook. It runs on the reader thread after every ring
-    /// append and once at EOF; exceptions are printed and swallowed.
+    /// Replace the change hook. It runs on the reader thread after every ring append and once at EOF; exceptions are printed and swallowed.
     fn set_callback(&self, cb: Py<PyAny>) {
         self.core.set_callback(Arc::new(move || {
             Python::attach(|py| { if let Err(e) = cb.call0(py) { e.print(py); } });

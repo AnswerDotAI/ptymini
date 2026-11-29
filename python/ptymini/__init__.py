@@ -2,7 +2,7 @@
 
 Modules:
 
-- `ptymini.bg`: The bgterm API: sync, cursor-paged background terminal sessions
-- `ptymini.core`: `PtySession` and `PtyRegistry`: asyncio pty sessions over one offset-tracked output ring"""
+- `ptymini.core`: Asyncio PTY sessions, offset-tracked output rings, and named session registries.
+- `ptymini.bg`: Synchronous, cursor-paged PTY sessions for scripts, kernel tools, and LLM agents."""
 
 from ._core import __version__

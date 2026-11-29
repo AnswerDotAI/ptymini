@@ -16,9 +16,7 @@ fn terminate_escalates_and_reaps_trapping_child_with_cleanup_dir() {
     let argv = vec!["sh".into(), "-c".into(), "trap '' HUP INT TERM; echo ready; sleep 30".into()];
     let pty = PtyCore::spawn(&argv, None, None, 24, 80, 65_536).unwrap();
     pty.set_cleanup_dir(dir.clone());
-    while !String::from_utf8_lossy(&pty.read_from(0, None).0).contains("ready") {
-        assert!(pty.wait_change(None, Some(5.0)));
-    }
+    while !String::from_utf8_lossy(&pty.read_from(0, None).0).contains("ready") { assert!(pty.wait_change(None, Some(5.0))); }
     assert!(!pty.terminate(false));
     assert!(pty.alive() && dir.exists());
     assert!(pty.terminate(true));

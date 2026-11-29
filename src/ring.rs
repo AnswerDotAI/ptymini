@@ -1,9 +1,6 @@
 //! Bounded byte buffer with absolute offsets.
 //!
-//! `start`..`end` is the retained window; `end` is the total bytes ever
-//! appended. The offsets are the contract: reads page deterministically, a
-//! reader behind the window learns exactly what it lost, and reading past the
-//! end returns empty with the offset unmoved.
+//! `start`..`end` is the retained window; `end` is the total bytes ever appended. The offsets are the contract: reads page deterministically, a reader behind the window learns exactly what it lost, and reading past the end returns empty with the offset unmoved.
 
 use std::collections::VecDeque;
 
@@ -34,9 +31,7 @@ impl Ring {
         }
     }
 
-    /// Read from absolute `offset`: (data, new_offset, dropped). An offset
-    /// behind `start` counts the missed bytes as dropped; `max_bytes_out`
-    /// caps the returned data for paging.
+    /// Read from absolute `offset`: (data, new_offset, dropped). An offset behind `start` counts the missed bytes as dropped; `max_bytes_out` caps the returned data for paging.
     pub fn read_from(&self, offset: u64, max_bytes_out: Option<usize>) -> (Vec<u8>, u64, u64) {
         let dropped = self.start.saturating_sub(offset);
         let cur = offset.max(self.start);
