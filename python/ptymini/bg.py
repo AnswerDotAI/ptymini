@@ -41,7 +41,7 @@ class _BgSession:
         if shell and isinstance(cmd, str): cmd = ['/bin/sh', '-c', cmd]
         elif isinstance(cmd, str): cmd = [cmd]
         env = dict(os.environ if env is None else env, TERM=term)
-        return cls(PtyCore(list(cmd), cwd=cwd, env=env, buffer_bytes=max_buffer_bytes), encoding, errors)
+        return cls(PtyCore(list(cmd), cwd=cwd, env=env, cols=4096, buffer_bytes=max_buffer_bytes, cooked=False), encoding, errors)
 
     @property
     def running(self): return self.s.alive

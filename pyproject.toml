@@ -24,7 +24,7 @@ dev = ["maturin>=1.0,<2.0", "fastship", "ptymini[test]"]
 [project.entry-points.pyskills]
 ptymini = "ptymini.skill"
 
-[project.entry-points.nbdev]
+[project.entry-points.fastship]
 ptymini = "ptymini._modidx:d"
 [project.urls]
 Repository = "https://github.com/AnswerDotAI/ptymini"

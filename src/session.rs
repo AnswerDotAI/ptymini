@@ -47,8 +47,14 @@ pub struct PtyCore { inner: Arc<Inner> }
 
 impl PtyCore {
     pub fn spawn(argv: &[String], cwd: Option<&str>, env: Option<&HashMap<String, String>>, rows: u16, cols: u16, buffer_bytes: usize) -> io::Result<PtyCore> {
+        Self::spawn_opts(argv, cwd, env, rows, cols, buffer_bytes, true)
+    }
+
+    pub fn spawn_opts(
+        argv: &[String], cwd: Option<&str>, env: Option<&HashMap<String, String>>, rows: u16, cols: u16, buffer_bytes: usize, cooked: bool
+    ) -> io::Result<PtyCore> {
         let first = argv.first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "argv must not be empty"))?;
-        let (master, slave) = openpty(rows, cols)?;
+        let (master, slave) = openpty(rows, cols, cooked)?;
         let mut cmd = Command::new(first);
         cmd.args(&argv[1..]);
         if let Some(c) = cwd { cmd.current_dir(c); }
@@ -180,13 +186,27 @@ impl PtyCore {
     }
 }
 
-fn openpty(rows: u16, cols: u16) -> io::Result<(OwnedFd, OwnedFd)> {
+fn openpty(rows: u16, cols: u16, cooked: bool) -> io::Result<(OwnedFd, OwnedFd)> {
     let mut master: libc::c_int = 0;
     let mut slave: libc::c_int = 0;
     let mut ws = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
     let r = unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut ws) };
     if r < 0 { return Err(io::Error::last_os_error()); }
-    unsafe { Ok((OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave))) }
+    let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+    if !cooked { set_uncooked(slave.as_raw_fd())?; }
+    Ok((master, slave))
+}
+
+fn set_uncooked(fd: libc::c_int) -> io::Result<()> {
+    let mut t: libc::termios = unsafe { std::mem::zeroed() };
+    if unsafe { libc::tcgetattr(fd, &mut t) } < 0 { return Err(io::Error::last_os_error()); }
+    t.c_lflag &= !(libc::ECHO | libc::ICANON);
+    t.c_iflag &= !(libc::IMAXBEL | libc::IXON);
+    t.c_oflag &= !libc::ONLCR;
+    t.c_cc[libc::VMIN] = 1;
+    t.c_cc[libc::VTIME] = 0;
+    if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &t) } < 0 { return Err(io::Error::last_os_error()); }
+    Ok(())
 }
 
 fn reader(inner: Arc<Inner>) {
