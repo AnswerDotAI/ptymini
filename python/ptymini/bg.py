@@ -30,81 +30,41 @@ Cmd = str | list[str]
 
 class _BgSession:
     "Sync cursor facade over one Rust `PtyCore`."
-    def __init__(self, s:PtyCore, encoding:str, errors:str):
-        self.s, self.encoding, self.errors, self.cursor, self._closed = s, encoding, errors, 0, False
+    def __init__(self, core, encoding, errors):
+        self.core, self.encoding, self.errors, self.cursor = core, encoding, errors, 0
 
-    @classmethod
-    def start(cls, cmd:Cmd=None, cwd=None, env=None, shell=None, encoding='utf-8', errors='replace',
-        max_buffer_bytes=DEFAULT_MAX_BUFFER_BYTES, term='dumb'):
-        if cmd is None: cmd = os.environ.get('SHELL', '/bin/sh')
-        if shell is None: shell = isinstance(cmd, str)
-        if shell and isinstance(cmd, str): cmd = ['/bin/sh', '-c', cmd]
-        elif isinstance(cmd, str): cmd = [cmd]
-        env = dict(os.environ if env is None else env, TERM=term)
-        return cls(PtyCore(list(cmd), cwd=cwd, env=env, cols=4096, buffer_bytes=max_buffer_bytes, cooked=False), encoding, errors)
+    def write(self, chars):
+        data = chars if isinstance(chars, bytes) else chars.encode(self.encoding)
+        try: self.core.write(data)
+        except OSError as e: raise BgtermError('session PTY is no longer writable') from e
 
-    @property
-    def running(self): return self.s.alive
-    @property
-    def exit_code(self): return self.s.exit_code
-
-    def _read(self, max_output_bytes):
-        if max_output_bytes is not None and max_output_bytes < 0: raise ValueError('max_output_bytes must be >= 0')
-        r = self.s
-        payload, end_offset, dropped = r.read_from(self.cursor, max_output_bytes)
-        start_offset = end_offset - len(payload)
-        self.cursor = end_offset
-        return PollResult(payload.decode(self.encoding, errors=self.errors), payload, start_offset, end_offset,
-            r.start, r.end, len(payload), max(0, r.end - end_offset), dropped, self.s.alive, self.s.exit_code)
-
-    def _peek(self):
-        payload, _, _ = self.s.read_from(self.cursor, None)
-        return payload.decode(self.encoding, errors=self.errors)
-
-    def read(self, max_output_bytes=DEFAULT_MAX_OUTPUT_BYTES): return self._read(max_output_bytes)
-
-    def write_stdin(self, chars='', wait_ms=0, max_output_bytes=DEFAULT_MAX_OUTPUT_BYTES, until=None, settle_ms=0):
-        if chars:
-            data = chars if isinstance(chars, bytes) else chars.encode(self.encoding)
-            try: self.s.write(data)
-            except OSError as e: raise BgtermError('session PTY is no longer writable') from e
-        s, deadline = self.s, time.monotonic() + wait_ms / 1000
-        if until is not None:
-            while not re.search(until, self._peek()) and time.monotonic() < deadline:
-                seen = s.end
-                s.wait_change(seen, max(0.0, deadline - time.monotonic()))
-                if s.end == seen: break
-        elif wait_ms > 0 and self.cursor >= s.end and s.alive: s.wait_change(self.cursor, wait_ms / 1000)
+    def collect(self, wait_ms, pattern, settle_ms):
+        core = self.core
+        deadline = time.monotonic() + wait_ms / 1000
+        if pattern is None:
+            if wait_ms > 0: core.wait_change(self.cursor, wait_ms / 1000)
+        else:
+            while core.alive and time.monotonic() < deadline:
+                data, seen, _ = core.read_from(self.cursor, None)
+                if pattern.search(data.decode(self.encoding, self.errors)): break
+                if not core.wait_change(seen, deadline - time.monotonic()): break
         if settle_ms:
-            hard = deadline + settle_ms / 1000
-            while time.monotonic() < hard:
-                seen = s.end
-                if not s.wait_change(seen, min(settle_ms / 1000, hard - time.monotonic())) or s.end == seen: break
-        return self._read(max_output_bytes)
+            quiet = settle_ms / 1000
+            while core.alive and (left := deadline + quiet - time.monotonic()) > 0:
+                if not core.wait_change(None, min(quiet, left)): break
 
-    def poll(self, wait_ms=0, max_output_bytes=DEFAULT_MAX_OUTPUT_BYTES, until=None, settle_ms=0):
-        return self.write_stdin('', wait_ms, max_output_bytes, until, settle_ms)
+    def read(self, limit):
+        core = self.core
+        data, self.cursor, dropped = core.read_from(self.cursor, limit)
+        n, end = len(data), core.end
+        return PollResult(data.decode(self.encoding, self.errors), data, self.cursor-n, self.cursor,
+            core.start, end, n, end-self.cursor, dropped, core.alive, core.exit_code)
 
-    def wait(self, timeout_ms=None): return self.s.wait(timeout=None if timeout_ms is None else max(timeout_ms, 0) / 1000)
+    def wait(self, timeout_ms): return self.core.wait(timeout=None if timeout_ms is None else max(timeout_ms, 0) / 1000)
 
-    def terminate(self):
-        if self.running:
-            try: self.s.kill(signal.SIGTERM)
-            except ProcessLookupError: pass
-
-    def kill(self):
-        if self.running:
-            try: self.s.kill(signal.SIGKILL)
-            except ProcessLookupError: pass
-
-    def close(self, terminate=True, kill_after_ms=1000):
-        if self._closed: return
-        self._closed = True
-        if terminate and self.running:
-            self.terminate()
-            if self.wait(kill_after_ms) is None and self.running:
-                self.kill()
-                self.wait(kill_after_ms)
+    def signal(self, sig):
+        try: self.core.kill(sig)
+        except ProcessLookupError: pass
 
 _REGISTRY_LOCK = threading.Lock()
 _SESSIONS = {}
@@ -133,7 +93,11 @@ def start_bgterm(
     term:str='dumb',       # The child's `TERM`; `'dumb'` turns off colours and line editing in most programs
 )->int:                    # Integer session ID for subsequent calls
     "Start a PTY-backed session and return its integer session ID."
-    session = _BgSession.start(cmd, cwd, env, shell, encoding, errors, max_buffer_bytes, term)
+    if cmd is None: cmd = os.environ.get('SHELL', '/bin/sh')
+    if isinstance(cmd, str): cmd = ['/bin/sh', '-c', cmd] if shell is None or shell else [cmd]
+    env = dict(os.environ if env is None else env, TERM=term)
+    core = PtyCore(list(cmd), cwd=cwd, env=env, cols=4096, buffer_bytes=max_buffer_bytes, cooked=False)
+    session = _BgSession(core, encoding, errors)
     with _REGISTRY_LOCK:
         sid = next(_NEXT_SID)
         _SESSIONS[sid] = session
@@ -149,7 +113,12 @@ def write_stdin(
     settle_ms:int=0,     # Keep collecting until output stops for this long (at most `settle_ms` past the deadline)
 )->PollResult:
     "Write to a session PTY, wait as `poll` does, and return unread output."
-    return _lookup(sid).write_stdin(chars, wait_ms, max_output_bytes, until, settle_ms)
+    session = _lookup(sid)
+    if max_output_bytes is not None and max_output_bytes < 0: raise ValueError('max_output_bytes must be >= 0')
+    pattern = re.compile(until) if until is not None else None
+    if chars: session.write(chars)
+    if wait_ms or settle_ms: session.collect(wait_ms, pattern, settle_ms)
+    return session.read(max_output_bytes)
 
 
 def poll(
@@ -160,7 +129,7 @@ def poll(
     settle_ms:int=0,     # Keep collecting until output stops for this long (at most `settle_ms` past the deadline)
 )->PollResult:
     "Wait for unread session output (or an `until` match, or settling), then return it without writing input."
-    return _lookup(sid).poll(wait_ms, max_output_bytes, until, settle_ms)
+    return write_stdin(sid, "", wait_ms, max_output_bytes, until, settle_ms)
 
 
 def read(
@@ -168,7 +137,7 @@ def read(
     max_output_bytes:int=DEFAULT_MAX_OUTPUT_BYTES,  # Page size cap on returned bytes; None returns everything unread
 )->PollResult:
     "Return unread session output immediately."
-    return _lookup(sid).read(max_output_bytes)
+    return write_stdin(sid, max_output_bytes=max_output_bytes)
 
 
 def wait(sid:int, timeout_ms:int=None)->int | None:
@@ -186,12 +155,12 @@ def list_sessions()->tuple[int, ...]:
 
 def terminate(sid:int)->None:
     "Send `SIGTERM` to the session child process (no-op if already exited)."
-    _lookup(sid).terminate()
+    _lookup(sid).signal(signal.SIGTERM)
 
 
 def kill(sid:int)->None:
     "Send `SIGKILL` to the session child process (no-op if already exited)."
-    _lookup(sid).kill()
+    _lookup(sid).signal(signal.SIGKILL)
 
 
 def close_bgterm(
@@ -201,8 +170,10 @@ def close_bgterm(
 )->None:
     "Close a session and remove it from the in-process registry (no-op if already closed)."
     with _REGISTRY_LOCK: session = _SESSIONS.pop(int(sid), None)
-    if session is None: return
-    session.close(terminate, kill_after_ms)
+    if session is None or not terminate: return
+    for sig in signal.SIGTERM, signal.SIGKILL:
+        session.signal(sig)
+        if session.wait(kill_after_ms) is not None: break
 
 
 """## Object wrapper and results"""
@@ -250,7 +221,6 @@ class Session:
     ):
         self.sid = int(sid)
         self.close_on_exit = close_on_exit
-        self._closed = False
 
     @classmethod
     def start(cls,
@@ -285,14 +255,12 @@ class Session:
     @property
     def running(self)->bool:
         "Return whether the wrapped session is still running (`False` once closed)."
-        if self._closed: return False
-        return _lookup(self.sid).running
+        return bool((session := _SESSIONS.get(self.sid)) and session.core.alive)
 
     @property
     def exit_code(self)->int | None:
         "Return the wrapped session's exit code (`None` while running or once closed)."
-        if self._closed: return None
-        return _lookup(self.sid).exit_code
+        if session := _SESSIONS.get(self.sid): return session.core.exit_code
 
     def write_stdin(self,
         chars:str|bytes='',   # Input to write; str encodes with the session's encoding, bytes pass through
@@ -336,6 +304,4 @@ class Session:
         kill_after_ms:int=1000, # Ms to wait after each signal before escalating
     )->None:
         "Close this session and make repeated closes a no-op."
-        if self._closed: return
         close_bgterm(self.sid, terminate, kill_after_ms)
-        self._closed = True

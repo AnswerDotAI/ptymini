@@ -1,5 +1,5 @@
 
-import sys, time
+import re, sys, pytest
 
 from ptymini.bg import Session, close_bgterm, list_sessions, poll, read, start_bgterm, write_stdin
 
@@ -9,37 +9,24 @@ def test_functional_write_stdin_collects_output_between_calls():
     sid = start_bgterm(cmd)
     try:
         assert sid in list_sessions()
-        first = poll(sid, 100)
+        first = poll(sid, 2000)
         assert "ready" in first.text
 
-        second = poll(sid, 700)
+        second = poll(sid, 2000)
         assert "later" in second.text
         assert second.dropped_bytes == 0
     finally: close_bgterm(sid)
 
 
-def test_empty_write_stdin_returns_buffered_backlog_in_pages():
-    cmd = [sys.executable, "-u", "-c", "import sys; sys.stdout.write('x' * 4096); sys.stdout.flush()"]
-    sid = start_bgterm(cmd)
-    try:
-        time.sleep(0.1)
-        first = write_stdin(sid, max_output_bytes=1024)
-        second = read(sid, 1024)
-        assert first.bytes_returned == 1024
-        assert second.bytes_returned == 1024
-        assert first.remaining_bytes > 0
-    finally: close_bgterm(sid)
-
-
-def test_small_buffer_reports_dropped_bytes():
-    cmd = [sys.executable, "-u", "-c", "import sys; sys.stdout.write('a' * 4096); sys.stdout.flush()"]
-    sid = start_bgterm(cmd, max_buffer_bytes=512)
-    try:
-        time.sleep(0.1)
-        result = poll(sid, max_output_bytes=None)
-        assert result.bytes_returned == 512
-        assert result.dropped_bytes == 4096 - 512
-    finally: close_bgterm(sid)
+def test_buffered_output_paging_and_overflow():
+    cmd = [sys.executable, "-c", "import sys; sys.stdout.write('x' * 4096)"]
+    with Session.start(cmd, max_buffer_bytes=2048) as sess:
+        assert sess.wait(2000) == 0
+        first = write_stdin(sess.sid, max_output_bytes=1024)
+        second = read(sess.sid, max_output_bytes=None)
+        assert first.bytes_returned == second.bytes_returned == 1024
+        assert first.remaining_bytes == 1024 and second.remaining_bytes == 0
+        assert first.dropped_bytes == 2048 and second.dropped_bytes == 0
 
 
 def test_functional_session_accepts_input_and_returns_echoed_output():
@@ -56,7 +43,8 @@ def test_functional_session_accepts_input_and_returns_echoed_output():
     try:
         ready = poll(sid, 500)
         assert "ready" in ready.text
-
+        with pytest.raises(ValueError): write_stdin(sid, "invalid\n", max_output_bytes=-1)
+        with pytest.raises(re.error): write_stdin(sid, "badregex\n", until="[")
         reply = write_stdin(sid, "hello\n", 2000, until=r"(?m)^ACK:hello$")
         assert reply.text == "ACK:hello\n"
         big = "x" * 2000
@@ -65,10 +53,13 @@ def test_functional_session_accepts_input_and_returns_echoed_output():
 
 
 def test_object_wrapper_delegates_to_sid_api():
-    cmd = [sys.executable, "-u", "-c", "print('ready', flush=True); raise SystemExit(3)"]
+    cmd = [sys.executable, "-u", "-c", "print('ready', flush=True); input(); raise SystemExit(3)"]
     with Session.start(cmd) as sess:
         ready = sess.poll(500)
         assert "ready" in ready.text
         assert sess.sid in list_sessions()
         assert sess.running
+        sess.write_stdin("stop\n")
         assert sess.wait(3000) == 3
+        other = Session.open(sess.sid)
+    assert not other.running and other.exit_code is None

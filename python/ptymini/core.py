@@ -44,17 +44,11 @@ class PtySession:
         name:str=None,               # Optional handle assigned by `PtyRegistry`
     ):
         self.name = name
-        self._loop = asyncio.get_running_loop()
-        self._evt, self._eof_evt = asyncio.Event(), asyncio.Event()
+        loop = asyncio.get_running_loop()
         self.core = PtyCore(list(argv), cwd=cwd, env=env, rows=rows, cols=cols, buffer_bytes=buffer_bytes)
-        self.core.set_callback(self._on_change)
-
-    def _on_change(self): self._loop.call_soon_threadsafe(self._notify)
-
-    def _notify(self):
-        evt, self._evt = self._evt, asyncio.Event()
-        evt.set()
-        if not self.core.alive: self._eof_evt.set()
+        self._evt = evt = asyncio.Event()
+        # The Rust core owns this callback; a bound method would keep the session alive.
+        self.core.set_callback(lambda: loop.call_soon_threadsafe(evt.set))
 
     async def attach(self,
         gaps:bool=False,       # Yield `Gap(n)` markers when output was trimmed before the stream read it?
@@ -86,11 +80,12 @@ class PtySession:
     )->bool:                 # True when new output or EOF arrived, False on timeout
         "Wait until the ring grows past `seen_end`, or EOF."
         if seen_end is None: seen_end = self.core.end
-        deadline = None if timeout is None else time.monotonic() + timeout
-        while self.alive and self.core.end == seen_end:
-            t = None if deadline is None else max(0, deadline - time.monotonic())
-            try: await asyncio.wait_for(self._evt.wait(), t)
-            except asyncio.TimeoutError: return False
+        try:
+            async with asyncio.timeout(timeout):
+                while self.alive and self.core.end == seen_end:
+                    self._evt.clear()
+                    await self._evt.wait()
+        except TimeoutError: return False
         return True
 
     def write(self, data:bytes)->None:
@@ -111,7 +106,7 @@ class PtySession:
 
     async def wait(self)->int:  # Exit code, or negative signal number if terminated by signal
         "Wait until the child exits and return its exit status."
-        await self._eof_evt.wait()
+        while self.alive: await self.wait_change()
         return self.exit_code
 
     def model(self)->dict:
@@ -185,18 +180,18 @@ class PtyRegistry:
         """
         if name and name in self.terms: return self.terms[name]
         name = name or self._next_name()
-        argv = list(argv or self.argv)
-        rcdir = None
-        if rc is not None:
-            rcdir = mkdtemp(prefix='ptymini-rc-')
-            rcfile = str(Path(rcdir)/'.zshrc')  # one name serves bash (--rcfile {rcfile}) and zsh (ZDOTDIR={rcdir})
-            Path(rcfile).write_text(rc)
-            subst = lambda s: s.replace('{rcfile}', rcfile).replace('{rcdir}', rcdir)
-            argv = [subst(a) for a in argv]
-            if env: env = {k: subst(v) for k, v in env.items()}
-            if appendenv: appendenv = {k: subst(v) for k, v in appendenv.items()}
-        full_env = dict(os.environ if env is None else env) | (appendenv or {})  # `env` replaces the inherited environment; `appendenv` overlays the base
-        try: t = PtySession(argv, cwd=cwd, env=full_env, rows=rows, cols=cols, name=name)
+        argv = argv or self.argv
+        overrides = (env or {}) | (appendenv or {})
+        rcdir = mkdtemp(prefix='ptymini-rc-') if rc is not None else None
+        try:
+            if rcdir:
+                rcfile = Path(rcdir)/'.zshrc'
+                rcfile.write_text(rc)
+                def subst(s): return s.replace('{rcfile}', str(rcfile)).replace('{rcdir}', rcdir)
+                argv = [subst(a) for a in argv]
+                overrides = {k:subst(v) for k,v in overrides.items()}
+            if env is None: overrides = os.environ | overrides
+            t = PtySession(argv, cwd=cwd, env=overrides, rows=rows, cols=cols, name=name)
         except BaseException:
             if rcdir: shutil.rmtree(rcdir, ignore_errors=True)
             raise
