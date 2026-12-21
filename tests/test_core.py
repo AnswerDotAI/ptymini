@@ -1,4 +1,4 @@
-import os, sys, time
+import gc, weakref, os, sys, time
 import pytest
 from ptymini.core import Gap, PtyRegistry, PtySession, Ring
 
@@ -10,9 +10,8 @@ async def _read_until(t, pat: bytes, offset: int = 0, timeout: float = 10.0):
     buf, end = b"", time.monotonic() + timeout
     while pat not in buf:
         data, offset, _ = t.read_from(offset)
-        buf += data
-        if pat in buf or not (t.alive or data): break
-        if not data: await t.wait_change(seen_end=offset, timeout=end - time.monotonic())
+        if data: buf += data
+        elif not t.alive or not await t.wait_change(offset, end-time.monotonic()): break
     return buf, offset
 
 
@@ -56,6 +55,10 @@ async def test_pty_session_cursor_stream_resize_terminate_and_exit():
     async with PtySession([sys.executable, "-c", 'print("bye"); raise SystemExit(3)']) as p:
         assert await p.wait() == 3
         assert not p.alive
+    ref = weakref.ref(p)
+    del p
+    gc.collect()
+    assert ref() is None
 
 
 @pytest.mark.asyncio
