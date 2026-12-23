@@ -7,4 +7,4 @@ mod ring;
 mod session;
 
 pub use ring::Ring;
-pub use session::PtyCore;
+pub use session::{PtyCore, SpawnOptions};

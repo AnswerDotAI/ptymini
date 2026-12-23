@@ -16,10 +16,8 @@ async with PtySession(["python3", "-i"]) as sess:
 
 from __future__ import annotations
 
-import asyncio, itertools, logging, os, shutil, signal, time
+import asyncio, itertools, logging, os, signal, time
 from collections.abc import AsyncIterator, Iterable
-from pathlib import Path
-from tempfile import mkdtemp
 from ._core import PtyCore
 
 log = logging.getLogger('ptymini')
@@ -42,10 +40,12 @@ class PtySession:
         cols:int=80,                 # Initial terminal width in columns
         buffer_bytes:int=1_000_000,  # Maximum recent output bytes retained in the ring
         name:str=None,               # Optional handle assigned by `PtyRegistry`
+        appendenv:dict=None,         # Environment overrides, applied after `env`
+        rc:str=None,                 # Shell setup for `{rcfile}` or `{rcdir}` (see `PtyRegistry.create`)
     ):
         self.name = name
         loop = asyncio.get_running_loop()
-        self.core = PtyCore(list(argv), cwd=cwd, env=env, rows=rows, cols=cols, buffer_bytes=buffer_bytes)
+        self.core = PtyCore(list(argv), cwd=cwd, env=env, rows=rows, cols=cols, buffer_bytes=buffer_bytes, appendenv=appendenv, rc=rc)
         self._evt = evt = asyncio.Event()
         # The Rust core owns this callback; a bound method would keep the session alive.
         self.core.set_callback(lambda: loop.call_soon_threadsafe(evt.set))
@@ -180,22 +180,7 @@ class PtyRegistry:
         """
         if name and name in self.terms: return self.terms[name]
         name = name or self._next_name()
-        argv = argv or self.argv
-        overrides = (env or {}) | (appendenv or {})
-        rcdir = mkdtemp(prefix='ptymini-rc-') if rc is not None else None
-        try:
-            if rcdir:
-                rcfile = Path(rcdir)/'.zshrc'
-                rcfile.write_text(rc)
-                def subst(s): return s.replace('{rcfile}', str(rcfile)).replace('{rcdir}', rcdir)
-                argv = [subst(a) for a in argv]
-                overrides = {k:subst(v) for k,v in overrides.items()}
-            if env is None: overrides = os.environ | overrides
-            t = PtySession(argv, cwd=cwd, env=overrides, rows=rows, cols=cols, name=name)
-        except BaseException:
-            if rcdir: shutil.rmtree(rcdir, ignore_errors=True)
-            raise
-        if rcdir: t.core.set_cleanup_dir(rcdir)
+        t = PtySession(argv or self.argv, cwd=cwd, env=env, rows=rows, cols=cols, name=name, appendenv=appendenv, rc=rc)
         self.terms[name] = t
         return t
 

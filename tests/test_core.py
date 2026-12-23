@@ -83,8 +83,8 @@ async def test_pty_registry_names_rc_cull_and_shutdown():
 
         tr = await terms.create(
             argv=["bash", "--noprofile", "--rcfile", "{rcfile}", "-i"],
-            rc="PS1='$ '\nalias hi='echo rc-worked'",
-            env=dict(BENV),
+            rc="PS1='$ '\n[[ $BASH_SOURCE == \"$RCDIR/.zshrc\" ]] && alias hi='echo rc-worked'",
+            env=dict(BENV, RCDIR='wrong'), appendenv=dict(RCDIR='{rcdir}'),
         )
         tr.write(b"hi\n")
         out, _ = await _read_until(tr, b"rc-worked")

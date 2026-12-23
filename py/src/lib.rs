@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ptymini::{PtyCore, Ring};
+use ptymini::{PtyCore, Ring, SpawnOptions};
 
 /// Bounded byte buffer with absolute offsets (`start`..`end` of the retained window; `end` is total bytes ever appended).
 #[pyclass(name = "Ring")]
@@ -51,13 +51,15 @@ struct PyPtyCore { core: PtyCore }
 
 #[pymethods]
 impl PyPtyCore {
-    /// Spawn `argv` on a new pty; `env` of None inherits this process's environment.
+    /// Spawn `argv` on a new pty. `env=None` inherits the process environment; `appendenv` overrides it.
     #[new]
-    #[pyo3(signature = (argv, cwd=None, env=None, rows=24, cols=80, buffer_bytes=1_000_000, cooked=true))]
+    #[pyo3(signature = (argv, cwd=None, env=None, rows=24, cols=80, buffer_bytes=1_000_000, cooked=true, *, appendenv=None, rc=None))]
     fn new(
-        argv: Vec<String>, cwd: Option<String>, env: Option<HashMap<String, String>>, rows: u16, cols: u16, buffer_bytes: i64, cooked: bool) -> PyResult<Self> {
+        argv: Vec<String>, cwd: Option<&str>, env: Option<HashMap<String, String>>, rows: u16, cols: u16, buffer_bytes: i64, cooked: bool,
+        appendenv: Option<HashMap<String, String>>, rc: Option<&str>) -> PyResult<Self> {
         if buffer_bytes <= 0 { return Err(PyValueError::new_err("buffer_bytes must be > 0")); }
-        let core = PtyCore::spawn_opts(&argv, cwd.as_deref(), env.as_ref(), rows, cols, buffer_bytes as usize, cooked)?;
+        let options = SpawnOptions { cwd, env: env.as_ref(), appendenv: appendenv.as_ref(), rc };
+        let core = PtyCore::spawn_opts(&argv, options, rows, cols, buffer_bytes as usize, cooked)?;
         Ok(Self { core })
     }
 

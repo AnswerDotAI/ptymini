@@ -3,7 +3,9 @@
 //! The core is sync and runtime-free. A dedicated reader thread pulls bytes from the pty master into the ring under a mutex; a condvar serves blocking waiters (`wait_change`, `wait`), and an optional callback hook lets an async embedding (Python asyncio, a tokio adaptor) hear about changes without the core knowing anything about event loops.
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -45,23 +47,46 @@ impl Drop for Inner { fn drop(&mut self) { self.cleanup(); } }
 
 pub struct PtyCore { inner: Arc<Inner> }
 
+/// Only explicit environment values and arguments expand `{rcdir}` and `{rcfile}`.
+#[derive(Default)]
+pub struct SpawnOptions<'a> {
+    pub cwd: Option<&'a str>,
+    /// Replace the inherited environment when provided.
+    pub env: Option<&'a HashMap<String, String>>,
+    /// Overlay these variables on the inherited or replacement environment.
+    pub appendenv: Option<&'a HashMap<String, String>>,
+    /// Shell startup script for Bash's --rcfile or Zsh's ZDOTDIR.
+    pub rc: Option<&'a str>,
+}
+
+impl SpawnOptions<'_> {
+    fn command(self, argv: &[String]) -> io::Result<(Command, Option<tempfile::TempDir>)> {
+        let first = argv.first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "argv must not be empty"))?;
+        let rcdir = if let Some(rc) = self.rc {
+            let dir = tempfile::Builder::new().permissions(fs::Permissions::from_mode(0o700)).tempdir()?;
+            fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(dir.path().join(".zshrc"))?.write_all(rc.as_bytes())?;
+            Some(dir)
+        } else { None };
+        let subst = |s: &str| match &rcdir {
+            None => s.to_owned(), Some(dir) => s.replace("{rcfile}", "{rcdir}/.zshrc").replace("{rcdir}", &dir.path().to_string_lossy())
+        };
+        let mut cmd = Command::new(subst(first));
+        cmd.args(argv[1..].iter().map(|arg| subst(arg)));
+        if let Some(c) = self.cwd { cmd.current_dir(c); }
+        if self.env.is_some() { cmd.env_clear(); }
+        for vars in [self.env, self.appendenv].into_iter().flatten() { for (key, value) in vars { cmd.env(key, subst(value)); } }
+        Ok((cmd, rcdir))
+    }
+}
+
 impl PtyCore {
     pub fn spawn(argv: &[String], cwd: Option<&str>, env: Option<&HashMap<String, String>>, rows: u16, cols: u16, buffer_bytes: usize) -> io::Result<PtyCore> {
-        Self::spawn_opts(argv, cwd, env, rows, cols, buffer_bytes, true)
+        Self::spawn_opts(argv, SpawnOptions { cwd, env, ..Default::default() }, rows, cols, buffer_bytes, true)
     }
 
-    pub fn spawn_opts(
-        argv: &[String], cwd: Option<&str>, env: Option<&HashMap<String, String>>, rows: u16, cols: u16, buffer_bytes: usize, cooked: bool
-    ) -> io::Result<PtyCore> {
-        let first = argv.first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "argv must not be empty"))?;
+    pub fn spawn_opts(argv: &[String], options: SpawnOptions<'_>, rows: u16, cols: u16, buffer_bytes: usize, cooked: bool) -> io::Result<PtyCore> {
+        let (mut cmd, rcdir) = options.command(argv)?;
         let (master, slave) = openpty(rows, cols, cooked)?;
-        let mut cmd = Command::new(first);
-        cmd.args(&argv[1..]);
-        if let Some(c) = cwd { cmd.current_dir(c); }
-        if let Some(e) = env {
-            cmd.env_clear();
-            cmd.envs(e);
-        }
         cmd.stdin(Stdio::from(slave.try_clone()?));
         cmd.stdout(Stdio::from(slave.try_clone()?));
         cmd.stderr(Stdio::from(slave));
@@ -76,7 +101,8 @@ impl PtyCore {
         drop(cmd); // close the parent's slave fds, so EOF can arrive on the master
         let pid = child.id() as i32;
         let inner = Arc::new(Inner { state: Mutex::new(State { ring: Ring::new(buffer_bytes), alive: true, exit_code: None, last_activity: now() }),
-            cond: Condvar::new(), callback: Mutex::new(None), master, child: Mutex::new(Some(child)), pid, cleanup_dirs: Mutex::new(Vec::new()) });
+            cond: Condvar::new(), callback: Mutex::new(None), master, child: Mutex::new(Some(child)), pid,
+            cleanup_dirs: Mutex::new(rcdir.into_iter().map(tempfile::TempDir::keep).collect()) });
         let t_inner = inner.clone();
         thread::Builder::new().name("ptymini-reader".into()).spawn(move || reader(t_inner))?;
         Ok(PtyCore { inner })
