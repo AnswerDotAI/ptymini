@@ -9,9 +9,9 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{fs, io};
 
 use crate::ring::Ring;
@@ -149,11 +149,10 @@ impl PtyCore {
         const KILL_WAIT: f64 = 0.5;
         if !self.alive() { return true; }
         for sig in [libc::SIGHUP, libc::SIGCONT, libc::SIGINT, libc::SIGTERM] {
-            if !self.alive() { return true; }
             let _ = self.kill(sig);
-            if self.wait(Some(STEP)).is_some() || !self.alive() { return true; }
+            let _ = self.wait(Some(STEP));
+            if !self.alive() { return true; }
         }
-        if !self.alive() { return true; }
         if force {
             self.kill_group(libc::SIGKILL);
             let _ = self.kill(libc::SIGKILL);
@@ -176,40 +175,23 @@ impl PtyCore {
     pub fn last_activity(&self) -> f64 { self.inner.state.lock().unwrap().last_activity }
     pub fn set_last_activity(&self, v: f64) { self.inner.state.lock().unwrap().last_activity = v; }
 
+    /// Block while `waiting` holds for the state. None if it still holds after `timeout` seconds.
+    fn wait_while(&self, timeout: Option<f64>, waiting: impl Fn(&State) -> bool) -> Option<MutexGuard<'_, State>> {
+        let Inner { state, cond, .. } = &*self.inner;
+        let st = state.lock().unwrap();
+        let Some(secs) = timeout else { return Some(cond.wait_while(st, |st| waiting(st)).unwrap()) };
+        let (st, result) = cond.wait_timeout_while(st, Duration::from_secs_f64(secs.max(0.0)), |st| waiting(st)).unwrap();
+        (!result.timed_out()).then_some(st)
+    }
+
     /// Block until `ring.end` passes `seen_end` (default: its value now) or EOF; false on timeout. The sync twin of the Python bridge's `wait_change`.
     pub fn wait_change(&self, seen_end: Option<u64>, timeout: Option<f64>) -> bool {
-        let mut st = self.inner.state.lock().unwrap();
-        let seen = seen_end.unwrap_or(st.ring.end);
-        let deadline = timeout.map(|t| Instant::now() + Duration::from_secs_f64(t.max(0.0)));
-        while st.alive && st.ring.end == seen {
-            match deadline {
-                None => st = self.inner.cond.wait(st).unwrap(),
-                Some(d) => {
-                    let left = d.saturating_duration_since(Instant::now());
-                    if left.is_zero() { return false; }
-                    st = self.inner.cond.wait_timeout(st, left).unwrap().0;
-                }
-            }
-        }
-        true
+        let seen = seen_end.unwrap_or_else(|| self.end());
+        self.wait_while(timeout, |st| st.alive && st.ring.end == seen).is_some()
     }
 
     /// Block until the pty dies or `timeout` (seconds) elapses; the exit code (negative: terminating signal number), or None on timeout or when the child could not be reaped.
-    pub fn wait(&self, timeout: Option<f64>) -> Option<i32> {
-        let mut st = self.inner.state.lock().unwrap();
-        let deadline = timeout.map(|t| Instant::now() + Duration::from_secs_f64(t.max(0.0)));
-        while st.alive {
-            match deadline {
-                None => st = self.inner.cond.wait(st).unwrap(),
-                Some(d) => {
-                    let left = d.saturating_duration_since(Instant::now());
-                    if left.is_zero() { return None; }
-                    st = self.inner.cond.wait_timeout(st, left).unwrap().0;
-                }
-            }
-        }
-        st.exit_code
-    }
+    pub fn wait(&self, timeout: Option<f64>) -> Option<i32> { self.wait_while(timeout, |st| st.alive)?.exit_code }
 }
 
 fn openpty(rows: u16, cols: u16, cooked: bool) -> io::Result<(OwnedFd, OwnedFd)> {
