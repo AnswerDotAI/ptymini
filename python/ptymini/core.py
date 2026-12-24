@@ -60,12 +60,11 @@ class PtySession:
         """
         off = self.core.start if from_start else self.core.end
         while True:
-            alive = self.alive  # read before the ring: the reader marks the session dead only after its last append
+            await self.wait_change(seen_end=off)
             data, off, dropped = self.read_from(off)
+            if not data: return  # EOF: the reader marks the session dead only after its last append
             if dropped and gaps: yield Gap(dropped)
-            if data: yield data
-            elif not alive: return
-            else: await self.wait_change(seen_end=off)
+            yield data
 
     def read_from(self,
         offset:int,              # Absolute byte offset to read from

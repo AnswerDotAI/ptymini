@@ -55,10 +55,11 @@ class _BgSession:
 
     def read(self, limit):
         core = self.core
+        running = core.alive  # Sample before reading: a stopped child has already appended all its output.
         data, self.cursor, dropped = core.read_from(self.cursor, limit)
-        n, end = len(data), core.end
+        n, start, end = len(data), core.start, core.end
         return PollResult(data.decode(self.encoding, self.errors), data, self.cursor-n, self.cursor,
-            core.start, end, n, end-self.cursor, dropped, core.alive, core.exit_code)
+            start, end, n, end-self.cursor, dropped, running, None if running else core.exit_code)
 
     def wait(self, timeout_ms): return self.core.wait(timeout=None if timeout_ms is None else max(timeout_ms, 0) / 1000)
 
