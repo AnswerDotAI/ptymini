@@ -52,11 +52,11 @@ def test_functional_session_accepts_input_and_returns_echoed_output():
     finally: close_bgterm(sid)
 
 
-def test_object_wrapper_delegates_to_sid_api():
-    cmd = [sys.executable, "-u", "-c", "print('ready', flush=True); input(); raise SystemExit(3)"]
-    with Session.start(cmd) as sess:
-        ready = sess.poll(500)
-        assert "ready" in ready.text
+def test_object_wrapper_delegates_to_sid_api(tmp_path):
+    cmd = [sys.executable, "-u", "-c", "import os; print(os.getcwd(), os.environ['TERM'], 'ready', flush=True); input(); raise SystemExit(3)"]
+    with Session.start(cmd, cwd=tmp_path) as sess:
+        ready = sess.poll(500, until="ready")
+        assert str(tmp_path.resolve()) in ready.text and "dumb" in ready.text
         assert sess.sid in list_sessions()
         assert sess.running
         sess.write_stdin("stop\n")

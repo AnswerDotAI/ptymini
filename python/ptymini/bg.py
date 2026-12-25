@@ -85,7 +85,7 @@ def _lookup(sid:int)->_BgSession:
 
 def start_bgterm(
     cmd:Cmd=None,          # Command argv, or a string command line; None spawns `$SHELL`
-    cwd:str=None,          # Working directory for the child
+    cwd:str|os.PathLike=None, # Working directory for the child
     env:dict=None,         # Child environment; None inherits this process's; `term` replaces its `TERM`
     shell:bool=None,       # Run a string `cmd` via `/bin/sh -c`? None: yes when `cmd` is a string
     encoding:str='utf-8',  # Decoding for `PollResult.text`
@@ -96,8 +96,7 @@ def start_bgterm(
     "Start a PTY-backed session and return its integer session ID."
     if cmd is None: cmd = os.environ.get('SHELL', '/bin/sh')
     if isinstance(cmd, str): cmd = ['/bin/sh', '-c', cmd] if shell is None or shell else [cmd]
-    env = dict(os.environ if env is None else env, TERM=term)
-    core = PtyCore(cmd, cwd=cwd, env=env, cols=4096, buffer_bytes=max_buffer_bytes, cooked=False)
+    core = PtyCore(cmd, cwd=cwd, env=None if env is None else dict(env), appendenv={'TERM': term}, cols=4096, buffer_bytes=max_buffer_bytes, cooked=False)
     session = _BgSession(core, encoding, errors)
     with _REGISTRY_LOCK:
         sid = next(_NEXT_SID)
@@ -226,7 +225,7 @@ class Session:
     @classmethod
     def start(cls,
         cmd:Cmd=None,          # Command argv, or a string command line; None spawns `$SHELL`
-        cwd:str=None,          # Working directory for the child
+        cwd:str|os.PathLike=None, # Working directory for the child
         env:dict=None,         # Child environment; None inherits this process's; `term` replaces its `TERM`
         shell:bool=None,       # Run a string `cmd` via `/bin/sh -c`? None: yes when `cmd` is a string
         encoding:str='utf-8',  # Decoding for `PollResult.text`

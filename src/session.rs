@@ -8,6 +8,7 @@ use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -67,7 +68,7 @@ pub struct PtyCore { inner: Arc<Inner> }
 /// Only explicit environment values and arguments expand `{rcdir}` and `{rcfile}`.
 #[derive(Default)]
 pub struct SpawnOptions<'a> {
-    pub cwd: Option<&'a str>,
+    pub cwd: Option<&'a Path>,
     /// Replace the inherited environment when provided.
     pub env: Option<&'a HashMap<String, String>>,
     /// Overlay these variables on the inherited or replacement environment.
@@ -97,7 +98,7 @@ impl SpawnOptions<'_> {
 }
 
 impl PtyCore {
-    pub fn spawn(argv: &[String], cwd: Option<&str>, env: Option<&HashMap<String, String>>, rows: u16, cols: u16, buffer_bytes: usize) -> io::Result<PtyCore> {
+    pub fn spawn(argv: &[String], cwd: Option<&Path>, env: Option<&HashMap<String, String>>, rows: u16, cols: u16, buffer_bytes: usize) -> io::Result<PtyCore> {
         Self::spawn_opts(argv, SpawnOptions { cwd, env, ..Default::default() }, rows, cols, buffer_bytes, true)
     }
 

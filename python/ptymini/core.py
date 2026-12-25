@@ -34,7 +34,7 @@ class PtySession:
 
     def __init__(self,
         argv:list[str],              # Command and arguments to spawn on the PTY
-        cwd:str=None,                # Working directory for the child process
+        cwd:str|os.PathLike=None,    # Working directory for the child process
         env:dict=None,               # Child environment; None inherits this process's environment
         rows:int=24,                 # Initial terminal height in rows
         cols:int=80,                 # Initial terminal width in columns
@@ -166,7 +166,7 @@ class PtyRegistry:
     async def create(self,
         name:str=None,           # Existing name returns that session; None auto-numbers starting at `"1"`
         argv:list[str]=None,     # Spawn command; uses the registry default if None
-        cwd:str=None,            # Working directory for the child process
+        cwd:str|os.PathLike=None, # Working directory for the child process
         env:dict=None,           # Replaces the inherited environment when provided
         appendenv:dict=None,     # Overlays keys onto the base environment
         rc:str=None,             # Shell setup script written to a private temp dir; substitutes `{rcfile}` and `{rcdir}` in `argv` and env values
