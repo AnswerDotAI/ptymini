@@ -45,7 +45,7 @@ class PtySession:
     ):
         self.name = name
         loop = asyncio.get_running_loop()
-        self.core = PtyCore(list(argv), cwd=cwd, env=env, rows=rows, cols=cols, buffer_bytes=buffer_bytes, appendenv=appendenv, rc=rc)
+        self.core = PtyCore(argv, cwd=cwd, env=env, rows=rows, cols=cols, buffer_bytes=buffer_bytes, appendenv=appendenv, rc=rc)
         self._evt = evt = asyncio.Event()
         # The Rust core owns this callback; a bound method would keep the session alive.
         self.core.set_callback(lambda: loop.call_soon_threadsafe(evt.set))

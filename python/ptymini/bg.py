@@ -97,7 +97,7 @@ def start_bgterm(
     if cmd is None: cmd = os.environ.get('SHELL', '/bin/sh')
     if isinstance(cmd, str): cmd = ['/bin/sh', '-c', cmd] if shell is None or shell else [cmd]
     env = dict(os.environ if env is None else env, TERM=term)
-    core = PtyCore(list(cmd), cwd=cwd, env=env, cols=4096, buffer_bytes=max_buffer_bytes, cooked=False)
+    core = PtyCore(cmd, cwd=cwd, env=env, cols=4096, buffer_bytes=max_buffer_bytes, cooked=False)
     session = _BgSession(core, encoding, errors)
     with _REGISTRY_LOCK:
         sid = next(_NEXT_SID)
