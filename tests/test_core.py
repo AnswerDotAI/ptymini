@@ -29,7 +29,7 @@ def test_ring_offsets_paging_and_overflow():
 
 
 @pytest.mark.asyncio
-async def test_pty_session_cursor_stream_resize_terminate_and_exit():
+async def test_pty_session_cursor_stream_resize_terminate_and_exit(tmp_path):
     async with PtySession(BASH, env=BENV) as t:
         t.write(b"echo hi $((6*7))\n")
         out, off = await _read_until(t, b"hi 42")
@@ -52,9 +52,9 @@ async def test_pty_session_cursor_stream_resize_terminate_and_exit():
         final = b"".join([c async for c in t.attach()])
         assert b"hi 42" in final
 
-    async with PtySession([sys.executable, "-c", 'print("bye"); raise SystemExit(3)']) as p:
+    async with PtySession([sys.executable, "-c", 'import os; print(os.getcwd()); raise SystemExit(3)'], cwd=tmp_path) as p:
         assert await p.wait() == 3
-        assert not p.alive
+        assert not p.alive and str(tmp_path.resolve()).encode() in p.read_from(0)[0]
     ref = weakref.ref(p)
     del p
     gc.collect()

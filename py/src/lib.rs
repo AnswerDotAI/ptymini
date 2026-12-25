@@ -4,6 +4,7 @@ use pyo3::exceptions::{PyProcessLookupError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use ptymini::{PtyCore, Ring, SpawnOptions};
@@ -54,11 +55,11 @@ impl PyPtyCore {
     #[new]
     #[pyo3(signature = (argv, cwd=None, env=None, rows=24, cols=80, buffer_bytes=1_000_000, cooked=true, *, appendenv=None, rc=None))]
     fn new(
-        argv: Vec<String>, cwd: Option<&str>, env: Option<HashMap<String, String>>, rows: u16, cols: u16, buffer_bytes: i64, cooked: bool,
+        py: Python<'_>, argv: Vec<String>, cwd: Option<PathBuf>, env: Option<HashMap<String, String>>, rows: u16, cols: u16, buffer_bytes: i64, cooked: bool,
         appendenv: Option<HashMap<String, String>>, rc: Option<&str>) -> PyResult<Self> {
         if buffer_bytes <= 0 { return Err(PyValueError::new_err("buffer_bytes must be > 0")); }
-        let options = SpawnOptions { cwd, env: env.as_ref(), appendenv: appendenv.as_ref(), rc };
-        let core = PtyCore::spawn_opts(&argv, options, rows, cols, buffer_bytes as usize, cooked)?;
+        let options = SpawnOptions { cwd: cwd.as_deref(), env: env.as_ref(), appendenv: appendenv.as_ref(), rc };
+        let core = py.detach(|| PtyCore::spawn_opts(&argv, options, rows, cols, buffer_bytes as usize, cooked))?;
         Ok(Self { core })
     }
 
