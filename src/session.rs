@@ -53,11 +53,11 @@ impl Inner {
             }
         }
         let exit_code = child.wait().ok().map(|s| s.code().unwrap_or_else(|| -s.signal().unwrap_or(0)));
-        drop(rcdir);
         self.update(|st| {
             st.alive = false;
             st.exit_code = exit_code;
         });
+        drop(rcdir);
     }
 }
 
@@ -129,11 +129,13 @@ impl PtyCore {
     }
 
     /// Signal the child. ESRCH when it is already reaped, matching kill(2).
-    pub fn kill(&self, sig: i32) -> io::Result<()> { self.signal(self.inner.pid, sig) }
+    pub fn kill(&self, sig: i32) -> io::Result<()> { self.signal(sig, false) }
 
-    fn signal(&self, pid: i32, sig: i32) -> io::Result<()> {
-        if !self.alive() { return Err(io::Error::from_raw_os_error(libc::ESRCH)); }
-        check(unsafe { libc::kill(pid, sig) })
+    fn signal(&self, sig: i32, group: bool) -> io::Result<()> {
+        let st = self.inner.state();
+        if !st.alive { return Err(io::Error::from_raw_os_error(libc::ESRCH)); }
+        let target = if group { -self.inner.pid } else { self.inner.pid };
+        check(unsafe { libc::kill(target, sig) })
     }
 
     /// Escalate SIGHUP/SIGCONT/SIGINT/SIGTERM, then SIGKILL if `force`.
@@ -142,7 +144,7 @@ impl PtyCore {
         let exits = |secs| self.wait_while(Some(secs), |st| st.alive).is_some();
         for sig in [libc::SIGHUP, libc::SIGCONT, libc::SIGINT, libc::SIGTERM] { let _ = self.kill(sig); if exits(0.1) { return true; } }
         // The child leads its own process group.
-        if force { let _ = self.signal(-self.inner.pid, libc::SIGKILL); }
+        if force { let _ = self.signal(libc::SIGKILL, true); }
         force && exits(0.5)
     }
 
