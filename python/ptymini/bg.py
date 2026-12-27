@@ -262,46 +262,6 @@ class Session:
         "Return the wrapped session's exit code (`None` while running or once closed)."
         if session := _SESSIONS.get(self.sid): return session.core.exit_code
 
-    def write_stdin(self,
-        chars:str|bytes='',   # Input to write; str encodes with the session's encoding, bytes pass through
-        wait_ms:int=0,        # Max ms to wait for output when none is unread (with `until`: for the match)
-        max_output_bytes:int=DEFAULT_MAX_OUTPUT_BYTES,  # Page size cap on returned bytes; None returns everything unread
-        until:str=None,       # Regex; return as soon as this call's accumulated unread text matches
-        settle_ms:int=0,      # Keep collecting until output stops for this long (at most `settle_ms` past the deadline)
-    )->PollResult:
-        "Write to this session PTY, wait as `poll` does, and return unread output."
-        return write_stdin(self.sid, chars, wait_ms, max_output_bytes, until, settle_ms)
+    def __int__(self): return self.sid
 
-    def poll(self,
-        wait_ms:int=0,        # Max ms to wait for output when none is unread (with `until`: for the match)
-        max_output_bytes:int=DEFAULT_MAX_OUTPUT_BYTES,  # Page size cap on returned bytes; None returns everything unread
-        until:str=None,       # Regex; return as soon as this call's accumulated unread text matches
-        settle_ms:int=0,      # Keep collecting until output stops for this long (at most `settle_ms` past the deadline)
-    )->PollResult:
-        "Wait for unread output from this session, then return it."
-        return poll(self.sid, wait_ms, max_output_bytes, until, settle_ms)
-
-    def read(self,
-        max_output_bytes:int=DEFAULT_MAX_OUTPUT_BYTES,  # Page size cap on returned bytes; None returns everything unread
-    )->PollResult:
-        "Return unread output from this session immediately."
-        return read(self.sid, max_output_bytes)
-
-    def wait(self, timeout_ms:int=None)->int | None:
-        "Wait up to `timeout_ms` (or indefinitely) for this session to exit; returns exit code (negative for signal) or `None` on timeout."
-        return wait(self.sid, timeout_ms)
-
-    def terminate(self)->None:
-        "Send `SIGTERM` to this session child process."
-        terminate(self.sid)
-
-    def kill(self)->None:
-        "Send `SIGKILL` to this session child process."
-        kill(self.sid)
-
-    def close(self,
-        terminate:bool=True,    # Ask the child to exit (`SIGTERM`, then `SIGKILL`) before closing?
-        kill_after_ms:int=1000, # Ms to wait after each signal before escalating
-    )->None:
-        "Close this session and make repeated closes a no-op."
-        close_bgterm(self.sid, terminate, kill_after_ms)
+    write_stdin,poll,read,wait,terminate,kill,close = write_stdin,poll,read,wait,terminate,kill,close_bgterm
