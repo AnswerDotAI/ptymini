@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio, itertools, logging, os, signal, time
 from collections.abc import AsyncIterator, Iterable
+from fastcore.meta import delegates
 from ._core import PtyCore
 
 log = logging.getLogger('ptymini')
@@ -41,7 +42,7 @@ class PtySession:
         buffer_bytes:int=1_000_000,  # Maximum recent output bytes retained in the ring
         name:str=None,               # Optional handle assigned by `PtyRegistry`
         appendenv:dict=None,         # Environment overrides, applied after `env`
-        rc:str=None,                 # Shell setup for `{rcfile}` or `{rcdir}` (see `PtyRegistry.create`)
+        rc:str=None,                 # Shell setup script written to a private temp dir; substitutes `{rcfile}` and `{rcdir}` in `argv` and env values
     ):
         self.name = name
         loop = asyncio.get_running_loop()
@@ -163,15 +164,11 @@ class PtyRegistry:
 
     def _next_name(self): return next(str(i) for i in itertools.count(1) if str(i) not in self.terms)
 
+    @delegates(PtySession)
     async def create(self,
         name:str=None,           # Existing name returns that session; None auto-numbers starting at `"1"`
         argv:list[str]=None,     # Spawn command; uses the registry default if None
-        cwd:str|os.PathLike=None, # Working directory for the child process
-        env:dict=None,           # Replaces the inherited environment when provided
-        appendenv:dict=None,     # Overlays keys onto the base environment
-        rc:str=None,             # Shell setup script written to a private temp dir; substitutes `{rcfile}` and `{rcdir}` in `argv` and env values
-        rows:int=24,             # Initial terminal height in rows
-        cols:int=80,             # Initial terminal width in columns
+        **kwargs
     )->PtySession:               # Existing or newly spawned session
         """Return session `name` if it exists, or spawn and register a new one.
 
@@ -179,7 +176,7 @@ class PtyRegistry:
         """
         if name and name in self.terms: return self.terms[name]
         name = name or self._next_name()
-        t = PtySession(argv or self.argv, cwd=cwd, env=env, rows=rows, cols=cols, name=name, appendenv=appendenv, rc=rc)
+        t = PtySession(argv or self.argv, name=name, **kwargs)
         self.terms[name] = t
         return t
 
