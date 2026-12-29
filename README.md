@@ -2,7 +2,7 @@
 
 `ptymini` provides asyncio-native pty sessions (`ptymini.core`) and a synchronous background-terminal API (`ptymini.bg`) backed by a compiled Rust core.
 
-A `PtySession` spawns one pty that multiple clients can attach to as independent byte streams, each primed from a byte-bounded `Ring` replay buffer so reconnecting clients resume with recent scrollback instead of a blank screen. `PtyRegistry` adds named get-or-create sessions, injected shell setup (`rc`), and inactivity culling without adding a server, framework, or cross-process persistence. Web exposure belongs to the embedding app (such as [jupygate](https://github.com/AnswerDotAI/jupygate)), and durable session management belongs to tmux.
+A `PtySession` spawns one pty that multiple clients can attach to as independent byte streams, each primed from a byte-bounded ring replay buffer so reconnecting clients resume with recent scrollback instead of a blank screen. `PtyRegistry` adds named get-or-create sessions, injected shell setup (`rc`), and inactivity culling without adding a server, framework, or cross-process persistence. Web exposure belongs to the embedding app (such as [jupygate](https://github.com/AnswerDotAI/jupygate)), and durable session management belongs to tmux.
 
 `ptymini.bg` exposes the [bgterm](https://github.com/AnswerDotAI/bgterm) API for callers outside an event loop, such as scripts, kernel tools, and LLM agents. Calls block in the Rust core with the GIL released and share `fastmux.bg`'s wait semantics (`wait_ms`, `until`, and `settle_ms`).
 
@@ -14,7 +14,7 @@ pip install ptymini
 
 ## Asyncio sessions (`ptymini.core`)
 
-`PtySession` supports two ways to read from the same bounded `Ring` buffer:
+`PtySession` supports two ways to read from the same bounded ring buffer:
 
 - `attach()` returns an async iterator that replays retained scrollback, yields new bytes as they arrive, and ends at EOF. Each attachment tracks its own position, and stopping an iterator leaves the terminal and other readers untouched. With `gaps=True`, a reader that fell behind receives a `Gap(n)` count of lost bytes before resuming at the oldest retained byte.
 - `read_from(offset, max_bytes_out=None)` and `wait_change(seen_end=offset, timeout=...)` read pages from an explicit byte offset without advancing any other reader.

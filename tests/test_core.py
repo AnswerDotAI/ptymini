@@ -1,6 +1,6 @@
 import gc, weakref, os, sys, time
 import pytest
-from ptymini.core import Gap, PtyRegistry, PtySession, Ring
+from ptymini.core import Gap, PtyRegistry, PtySession
 
 BASH = ["bash", "--norc", "--noprofile", "-i"]
 BENV = dict(os.environ, PS1="$ ", TERM="dumb")
@@ -9,23 +9,10 @@ BENV = dict(os.environ, PS1="$ ", TERM="dumb")
 async def _read_until(t, pat: bytes, offset: int = 0, timeout: float = 10.0):
     buf, end = b"", time.monotonic() + timeout
     while pat not in buf:
-        data, offset, _ = t.read_from(offset)
+        data, offset, _, alive = t.read_from(offset)
         if data: buf += data
-        elif not t.alive or not await t.wait_change(offset, end-time.monotonic()): break
+        elif not alive or not await t.wait_change(offset, end-time.monotonic()): break
     return buf, offset
-
-
-def test_ring_offsets_paging_and_overflow():
-    r = Ring(max_bytes=8)
-    r.append(b"abcdef")
-    assert r.read_from(0) == (b"abcdef", 6, 0)
-    r.append(b"ghij")
-    assert (r.start, r.end, len(r)) == (2, 10, 8)
-    assert r.read_from(0) == (b"cdefghij", 10, 2)
-    page, off1, _ = r.read_from(2, max_bytes_out=3)
-    assert (page, off1) == (b"cde", 5)
-    assert r.read_from(off1)[0] == b"fghij"
-    assert r.read_from(10)[0] == b""
 
 
 @pytest.mark.asyncio
@@ -40,6 +27,12 @@ async def test_pty_session_cursor_stream_resize_terminate_and_exit(tmp_path):
             chunks.append(chunk)
             if b"hi 42" in b"".join(chunks): break
         assert b"echo hi" in b"".join(chunks)
+
+        for bad in (float("inf"), float("-inf"), float("nan"), 1e30):
+            with pytest.raises(ValueError): t.core.wait_change(0, bad)
+            with pytest.raises(ValueError): t.core.wait(bad)
+        with pytest.raises(ValueError): await t.wait_change(0, float("nan"))
+        assert not await t.wait_change(off + 999, 0.04)
 
         t.resize(40, 100)
         t.write(b"stty size\n")

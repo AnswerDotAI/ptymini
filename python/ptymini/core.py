@@ -1,6 +1,6 @@
 r"""Asyncio PTY sessions, offset-tracked output rings, and named session registries.
 
-`PtySession` wraps a Rust PTY reader thread (`ptymini._core.PtyCore`) and bounded byte `Ring` behind an asyncio API, scheduling change notifications on the running loop via `call_soon_threadsafe`. One session supports both streaming consumers (`attach`, which replays scrollback and yields live bytes) and offset-paged cursor consumers (`read_from` and `wait_change`). Import `ptymini.core` explicitly (`ptymini` does not re-export it at top level).
+`PtySession` wraps a Rust PTY reader thread (`ptymini._core.PtyCore`) and bounded byte ring behind an asyncio API, scheduling change notifications on the running loop via `call_soon_threadsafe`. One session supports both streaming consumers (`attach`, which replays scrollback and yields live bytes) and offset-paged cursor consumers (`read_from` and `wait_change`). Import `ptymini.core` explicitly (`ptymini` does not re-export it at top level).
 
 ```{python}
 async with PtySession(["python3", "-i"]) as sess:
@@ -9,14 +9,14 @@ async with PtySession(["python3", "-i"]) as sess:
         if b"4" in chunk: break
 ```
 
-`PtySession` and `PtyRegistry` are async context managers that force-terminate their child processes on exit. Non-positive buffer sizes raise `ValueError`, PTY spawn or I/O failures raise `OSError`, signaling an exited child with `kill` raises `ProcessLookupError`, and deleting an unknown registry name raises `KeyError`.
+`PtySession` and `PtyRegistry` are async context managers that force-terminate their child processes on exit. Non-positive buffer sizes or non-finite timeouts raise `ValueError`, PTY spawn or I/O failures raise `OSError`, signaling an exited child with `kill` raises `ProcessLookupError`, and deleting an unknown registry name raises `KeyError`.
 """
 # - order: 1
 # - title: Asyncio sessions
 
 from __future__ import annotations
 
-import asyncio, itertools, logging, os, signal, time
+import asyncio, itertools, logging, math, os, signal, time
 from collections.abc import AsyncIterator, Iterable
 from fastcore.meta import delegates
 from ._core import PtyCore
@@ -24,11 +24,11 @@ from ._core import PtyCore
 log = logging.getLogger('ptymini')
 DEFAULT_ARGV = [os.environ.get('SHELL') or 'bash', '-i']
 
-__all__ = ['log', 'DEFAULT_ARGV', 'PtySession', 'Gap', 'Ring', 'PtyRegistry', 'cull_loop']
+__all__ = ['log', 'DEFAULT_ARGV', 'PtySession', 'Gap', 'PtyRegistry', 'cull_loop']
 
 
 class PtySession:
-    """Asyncio PTY session over a bounded `Ring` buffer.
+    """Asyncio PTY session over a bounded ring buffer.
 
     Use as an async context manager to force-terminate the child on exit. Multiple readers can call `attach` or `read_from` on the same session independently without advancing each other.
     """
@@ -61,28 +61,29 @@ class PtySession:
         """
         off = self.core.start if from_start else self.core.end
         while True:
-            await self.wait_change(seen_end=off)
-            data, off, dropped = self.read_from(off)
-            if not data: return  # EOF: the reader marks the session dead only after its last append
+            data, off, dropped, alive = self.read_from(off)
             if dropped and gaps: yield Gap(dropped)
-            yield data
+            if data: yield data
+            elif not alive: return
+            else: await self.wait_change(seen_end=off)
 
     def read_from(self,
         offset:int,              # Absolute byte offset to read from
         max_bytes_out:int=None,  # Max bytes to return; None returns all retained bytes from `offset`
-    )->tuple[bytes, int, int]:   # `(data, next_offset, dropped_bytes)`
+    )->tuple[bytes, int, int, bool]:   # `(data, next_offset, dropped_bytes, alive)`
         "Read output starting at absolute `offset` without affecting other readers."
         return self.core.read_from(offset, max_bytes_out)
 
     async def wait_change(self,
-        seen_end:int=None,   # Wake when `ring.end` passes this (None uses the value at call time)
+        seen_end:int=None,   # Wake when output grows past this (None uses the value at call time)
         timeout:float=None,  # Max seconds to wait; None waits indefinitely
     )->bool:                 # True when new output or EOF arrived, False on timeout
         "Wait until the ring grows past `seen_end`, or EOF."
+        if timeout is not None and not math.isfinite(timeout): raise ValueError('timeout must be finite')
         if seen_end is None: seen_end = self.core.end
         try:
             async with asyncio.timeout(timeout):
-                while self.alive and self.core.end == seen_end:
+                while self.alive and self.core.end <= seen_end:
                     self._evt.clear()
                     await self._evt.wait()
         except TimeoutError: return False
@@ -114,11 +115,6 @@ class PtySession:
         return dict(name=self.name, alive=self.alive, last_activity=self.last_activity)
 
     @property
-    def ring(self)->PtyCore:
-        "Ring view of the session (`read_from`, `start`, and `end`)."
-        return self.core
-
-    @property
     def alive(self)->bool: return self.core.alive
 
     @property
@@ -140,9 +136,6 @@ class PtySession:
 
 class Gap(int):
     "Count of bytes lost to ring trimming between two yields of an `attach(gaps=True)` stream."
-
-
-from ._core import Ring
 
 
 class PtyRegistry:
