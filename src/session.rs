@@ -141,14 +141,19 @@ impl PtyCore {
     /// Escalate SIGHUP/SIGCONT/SIGINT/SIGTERM, then SIGKILL if `force`.
     /// Returns true only once EOF is observed and the child is reaped (`!alive()`).
     pub fn terminate(&self, force: bool) -> bool {
-        let exits = |secs| self.wait_while(Some(secs), |st| st.alive).is_some();
-        for sig in [libc::SIGHUP, libc::SIGCONT, libc::SIGINT, libc::SIGTERM] { let _ = self.kill(sig); if exits(0.1) { return true; } }
+        let exits = |d| self.wait_while(Some(d), |st| st.alive).is_some();
+        for sig in [libc::SIGHUP, libc::SIGCONT, libc::SIGINT, libc::SIGTERM] { let _ = self.kill(sig); if exits(Duration::from_millis(100)) { return true; } }
         // The child leads its own process group.
         if force { let _ = self.signal(libc::SIGKILL, true); }
-        force && exits(0.5)
+        force && exits(Duration::from_millis(500))
     }
 
-    pub fn read_from(&self, offset: u64, max_bytes_out: Option<usize>) -> (Vec<u8>, u64, u64) { self.inner.state().ring.read_from(offset, max_bytes_out) }
+    /// Read output from absolute `offset`: `(data, new_offset, dropped, alive)` from one lock acquisition.
+    pub fn read_from(&self, offset: u64, max_bytes_out: Option<usize>) -> (Vec<u8>, u64, u64, bool) {
+        let st = self.inner.state();
+        let (data, new_off, dropped) = st.ring.read_from(offset, max_bytes_out);
+        (data, new_off, dropped, st.alive)
+    }
 
     pub fn start(&self) -> u64 { self.inner.state().ring.start }
     pub fn end(&self) -> u64 { self.inner.state().ring.end }
@@ -157,23 +162,23 @@ impl PtyCore {
     pub fn last_activity(&self) -> f64 { self.inner.state().last_activity }
     pub fn set_last_activity(&self, v: f64) { self.inner.state().last_activity = v; }
 
-    /// Block while `waiting` holds for the state. None if it still holds after `timeout` seconds.
-    fn wait_while(&self, timeout: Option<f64>, waiting: impl Fn(&State) -> bool) -> Option<MutexGuard<'_, State>> {
+    /// Block while `waiting` holds for the state. None if it still holds after `timeout`.
+    fn wait_while(&self, timeout: Option<Duration>, mut waiting: impl FnMut(&State) -> bool) -> Option<MutexGuard<'_, State>> {
         let Inner { state, cond, .. } = &*self.inner;
         let st = state.lock().unwrap();
-        let Some(secs) = timeout else { return Some(cond.wait_while(st, |st| waiting(st)).unwrap()) };
-        let (st, result) = cond.wait_timeout_while(st, Duration::from_secs_f64(secs.max(0.0)), |st| waiting(st)).unwrap();
+        let Some(dur) = timeout else { return Some(cond.wait_while(st, |st| waiting(st)).unwrap()) };
+        if dur.is_zero() { return (!waiting(&st)).then_some(st); }
+        let (st, result) = cond.wait_timeout_while(st, dur, |st| waiting(st)).unwrap();
         (!result.timed_out()).then_some(st)
     }
 
     /// Block until `ring.end` passes `seen_end` (default: its value now) or EOF; false on timeout. The sync twin of the Python bridge's `wait_change`.
-    pub fn wait_change(&self, seen_end: Option<u64>, timeout: Option<f64>) -> bool {
-        let seen = seen_end.unwrap_or_else(|| self.end());
-        self.wait_while(timeout, |st| st.alive && st.ring.end == seen).is_some()
+    pub fn wait_change(&self, mut seen_end: Option<u64>, timeout: Option<Duration>) -> bool {
+        self.wait_while(timeout, |st| st.alive && st.ring.end <= *seen_end.get_or_insert(st.ring.end)).is_some()
     }
 
-    /// Block until the pty dies or `timeout` (seconds) elapses; the exit code (negative: terminating signal number), or None on timeout or when the child could not be reaped.
-    pub fn wait(&self, timeout: Option<f64>) -> Option<i32> { self.wait_while(timeout, |st| st.alive)?.exit_code }
+    /// Block until the pty dies or `timeout` elapses; the exit code (negative: terminating signal number), or None on timeout or when the child could not be reaped.
+    pub fn wait(&self, timeout: Option<Duration>) -> Option<i32> { self.wait_while(timeout, |st| st.alive)?.exit_code }
 }
 
 fn openpty(rows: u16, cols: u16, cooked: bool) -> io::Result<(File, OwnedFd)> {

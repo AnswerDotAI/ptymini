@@ -44,10 +44,10 @@ class _BgSession:
         if pattern is None:
             if wait_ms > 0: core.wait_change(self.cursor, wait_ms / 1000)
         else:
-            while core.alive and time.monotonic() < deadline:
-                data, seen, _ = core.read_from(self.cursor, None)
+            while time.monotonic() < deadline:
+                data, seen, _, alive = core.read_from(self.cursor, None)
                 if pattern.search(data.decode(self.encoding, self.errors)): break
-                if not core.wait_change(seen, deadline - time.monotonic()): break
+                if not alive or not core.wait_change(seen, deadline - time.monotonic()): break
         if settle_ms:
             quiet = settle_ms / 1000
             while core.alive and (left := deadline + quiet - time.monotonic()) > 0:
@@ -55,13 +55,12 @@ class _BgSession:
 
     def read(self, limit):
         core = self.core
-        running = core.alive  # Sample before reading: a stopped child has already appended all its output.
-        data, self.cursor, dropped = core.read_from(self.cursor, limit)
+        data, self.cursor, dropped, running = core.read_from(self.cursor, limit)
         n, start, end = len(data), core.start, core.end
         return PollResult(data.decode(self.encoding, self.errors), data, self.cursor-n, self.cursor,
             start, end, n, end-self.cursor, dropped, running, None if running else core.exit_code)
 
-    def wait(self, timeout_ms): return self.core.wait(timeout=None if timeout_ms is None else max(timeout_ms, 0) / 1000)
+    def wait(self, timeout_ms): return self.core.wait(timeout=None if timeout_ms is None else timeout_ms / 1000)
 
     def signal(self, sig):
         try: self.core.kill(sig)

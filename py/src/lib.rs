@@ -6,43 +6,14 @@ use pyo3::types::PyBytes;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
-use ptymini::{PtyCore, Ring, SpawnOptions};
+use ptymini::{PtyCore, SpawnOptions};
 
-/// Bounded byte buffer with absolute offsets (`start`..`end` of the retained window; `end` is total bytes ever appended).
-#[pyclass(name = "Ring")]
-struct PyRing { inner: Ring }
-
-#[pymethods]
-impl PyRing {
-    #[new]
-    #[pyo3(signature = (max_bytes=1_000_000))]
-    fn new(max_bytes: i64) -> PyResult<Self> {
-        if max_bytes <= 0 { return Err(PyValueError::new_err("max_bytes must be > 0")); }
-        Ok(Self { inner: Ring::new(max_bytes as usize) })
-    }
-
-    /// Append `data`, trimming the oldest bytes to keep at most `max_bytes`.
-    fn append(&mut self, data: Vec<u8>) { self.inner.append(&data); }
-
-    /// Read from absolute `offset`, returning `(data, new_offset, dropped)`.
-    #[pyo3(signature = (offset, max_bytes_out=None))]
-    fn read_from<'py>(&self, py: Python<'py>, offset: u64, max_bytes_out: Option<usize>) -> (Bound<'py, PyBytes>, u64, u64) {
-        let (d, off, dropped) = self.inner.read_from(offset, max_bytes_out);
-        (PyBytes::new(py, &d), off, dropped)
-    }
-
-    /// The absolute offset of the oldest retained byte.
-    #[getter]
-    fn start(&self) -> u64 { self.inner.start }
-    /// Total bytes ever appended.
-    #[getter]
-    fn end(&self) -> u64 { self.inner.end }
-    /// The ring bound: how many recent bytes are retained.
-    #[getter]
-    fn max_bytes(&self) -> usize { self.inner.max_bytes }
-    /// The number of retained bytes (`end - start`).
-    fn __len__(&self) -> usize { self.inner.len() }
+fn parse_timeout(timeout: Option<f64>) -> PyResult<Option<Duration>> {
+    let Some(secs) = timeout else { return Ok(None); };
+    if !secs.is_finite() { return Err(PyValueError::new_err("timeout must be finite")); }
+    Duration::try_from_secs_f64(secs.max(0.0)).map(Some).map_err(|_| PyValueError::new_err("timeout out of range"))
 }
 
 /// One pty process: a reader thread appends output to a ring, a change hook fires on every append and at EOF, and EOF reaps the exit status.
@@ -54,6 +25,7 @@ impl PyPtyCore {
     /// Spawn `argv` on a new pty. `env=None` inherits the process environment; `appendenv` overrides it.
     #[new]
     #[pyo3(signature = (argv, cwd=None, env=None, rows=24, cols=80, buffer_bytes=1_000_000, cooked=true, *, appendenv=None, rc=None))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>, argv: Vec<String>, cwd: Option<PathBuf>, env: Option<HashMap<String, String>>, rows: u16, cols: u16, buffer_bytes: i64, cooked: bool,
         appendenv: Option<HashMap<String, String>>, rc: Option<&str>) -> PyResult<Self> {
@@ -85,20 +57,26 @@ impl PyPtyCore {
     #[pyo3(signature = (force=false))]
     fn terminate(&self, py: Python, force: bool) -> bool { py.detach(|| self.core.terminate(force)) }
 
-    /// Read output from absolute `offset`, returning `(data, new_offset, dropped)`.
+    /// Read output from absolute `offset`, returning `(data, new_offset, dropped, alive)`.
     #[pyo3(signature = (offset, max_bytes_out=None))]
-    fn read_from<'py>(&self, py: Python<'py>, offset: u64, max_bytes_out: Option<usize>) -> (Bound<'py, PyBytes>, u64, u64) {
-        let (d, off, dropped) = self.core.read_from(offset, max_bytes_out);
-        (PyBytes::new(py, &d), off, dropped)
+    fn read_from<'py>(&self, py: Python<'py>, offset: u64, max_bytes_out: Option<usize>) -> (Bound<'py, PyBytes>, u64, u64, bool) {
+        let (d, off, dropped, alive) = self.core.read_from(offset, max_bytes_out);
+        (PyBytes::new(py, &d), off, dropped, alive)
     }
 
     /// Block until the ring grows past `seen_end` or EOF; False on timeout.
     #[pyo3(signature = (seen_end=None, timeout=None))]
-    fn wait_change(&self, py: Python, seen_end: Option<u64>, timeout: Option<f64>) -> bool { py.detach(|| self.core.wait_change(seen_end, timeout)) }
+    fn wait_change(&self, py: Python, seen_end: Option<u64>, timeout: Option<f64>) -> PyResult<bool> {
+        let timeout = parse_timeout(timeout)?;
+        Ok(py.detach(|| self.core.wait_change(seen_end, timeout)))
+    }
 
     /// Block until the pty dies; the exit code, or None on timeout.
     #[pyo3(signature = (timeout=None))]
-    fn wait(&self, py: Python, timeout: Option<f64>) -> Option<i32> { py.detach(|| self.core.wait(timeout)) }
+    fn wait(&self, py: Python, timeout: Option<f64>) -> PyResult<Option<i32>> {
+        let timeout = parse_timeout(timeout)?;
+        Ok(py.detach(|| self.core.wait(timeout)))
+    }
 
     /// The absolute offset of the oldest retained output byte.
     #[getter]
@@ -121,7 +99,6 @@ impl PyPtyCore {
 
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<PyRing>()?;
     m.add_class::<PyPtyCore>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
