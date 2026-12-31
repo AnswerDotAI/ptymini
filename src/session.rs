@@ -66,7 +66,6 @@ fn check(result: libc::c_int) -> io::Result<()> { if result < 0 { Err(io::Error:
 pub struct PtyCore { inner: Arc<Inner> }
 
 /// Only explicit environment values and arguments expand `{rcdir}` and `{rcfile}`.
-#[derive(Default)]
 pub struct SpawnOptions<'a> {
     pub cwd: Option<&'a Path>,
     /// Replace the inherited environment when provided.
@@ -74,11 +73,15 @@ pub struct SpawnOptions<'a> {
     /// Overlay these variables on the inherited or replacement environment.
     pub appendenv: Option<&'a HashMap<String, String>>,
     /// Shell startup script for Bash's --rcfile or Zsh's ZDOTDIR.
-    pub rc: Option<&'a str>,
+    pub rc: Option<&'a str>, pub rows: u16, pub cols: u16, pub buffer_bytes: usize, pub cooked: bool,
+}
+
+impl Default for SpawnOptions<'_> {
+    fn default() -> Self { Self { cwd: None, env: None, appendenv: None, rc: None, rows: 24, cols: 80, buffer_bytes: 1_000_000, cooked: true } }
 }
 
 impl SpawnOptions<'_> {
-    fn command(self, argv: &[String]) -> io::Result<(Command, Option<TempDir>)> {
+    fn command(&self, argv: &[String]) -> io::Result<(Command, Option<TempDir>)> {
         let first = argv.first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "argv must not be empty"))?;
         let rcdir = if let Some(rc) = self.rc {
             let dir = tempfile::Builder::new().permissions(fs::Permissions::from_mode(0o700)).tempdir()?;
@@ -98,20 +101,16 @@ impl SpawnOptions<'_> {
 }
 
 impl PtyCore {
-    pub fn spawn(argv: &[String], cwd: Option<&Path>, env: Option<&HashMap<String, String>>, rows: u16, cols: u16, buffer_bytes: usize) -> io::Result<PtyCore> {
-        Self::spawn_opts(argv, SpawnOptions { cwd, env, ..Default::default() }, rows, cols, buffer_bytes, true)
-    }
-
-    pub fn spawn_opts(argv: &[String], options: SpawnOptions<'_>, rows: u16, cols: u16, buffer_bytes: usize, cooked: bool) -> io::Result<PtyCore> {
+    pub fn spawn(argv: &[String], options: SpawnOptions<'_>) -> io::Result<PtyCore> {
         let (mut cmd, rcdir) = options.command(argv)?;
-        let (master, slave) = openpty(rows, cols, cooked)?;
+        let (master, slave) = openpty(options.rows, options.cols, options.cooked)?;
         cmd.stdin(Stdio::from(slave.try_clone()?));
         cmd.stdout(Stdio::from(slave.try_clone()?));
         cmd.stderr(Stdio::from(slave));
         unsafe { cmd.pre_exec(|| { check(libc::setsid())?; check(libc::ioctl(0, libc::TIOCSCTTY as _, 0)) }); }
         let child = cmd.spawn()?;
         drop(cmd); // close the parent's slave fds, so EOF can arrive on the master
-        let inner = Arc::new(Inner { state: Mutex::new(State { ring: Ring::new(buffer_bytes), alive: true, exit_code: None, last_activity: now() }),
+        let inner = Arc::new(Inner { state: Mutex::new(State { ring: Ring::new(options.buffer_bytes), alive: true, exit_code: None, last_activity: now() }),
             cond: Condvar::new(), callback: Mutex::new(None), master, pid: child.id() as i32 });
         let reader = inner.clone();
         thread::Builder::new().name("ptymini-reader".into()).spawn(move || reader.read(child, rcdir))?;

@@ -37,14 +37,14 @@ asyncio.run(main())
 
 `terminate()` sends `SIGHUP`, `SIGCONT`, `SIGINT`, and `SIGTERM` in order until the child exits (following terminado's `PtyWithClients.terminate`, BSD-licensed, Copyright (c) Jupyter Development Team). With `force=True`, it sends `SIGKILL` if the child still has not exited. Exiting an `async with` block calls `terminate(force=True)`.
 
-`PtyRegistry` manages named sessions. `create(name=...)` returns an existing session or spawns a new one, auto-numbering when `name` is omitted. `env` replaces the inherited environment, `appendenv` overrides keys in it, and `rc` writes shell setup to a private `.zshrc` directory and substitutes `{rcfile}` and `{rcdir}` in `argv` and environment values (use `--rcfile {rcfile}` for Bash or `ZDOTDIR={rcdir}` for Zsh). Set `cull_timeout` and call `cull_ready()`, `cull()`, or run `cull_loop(reg)` to terminate inactive sessions.
+`PtyRegistry` manages named sessions. In a running event loop, call `create(name=...)` without `await`. It returns an existing session or spawns a new one, auto-numbering when `name` is omitted. `env` replaces the inherited environment, `appendenv` overrides keys in it, and `rc` writes shell setup to a private `.zshrc` directory and substitutes `{rcfile}` and `{rcdir}` in `argv` and environment values (use `--rcfile {rcfile}` for Bash or `ZDOTDIR={rcdir}` for Zsh). Set `cull_timeout` and call `cull_ready()`, `cull()`, or run `cull_loop(reg)` to terminate inactive sessions.
 
 ```python
 from ptymini.core import PtyRegistry
 
 async with PtyRegistry(argv=["bash", "--norc", "--noprofile", "-i"]) as terms:
-    t = await terms.create(name="scratch")
-    tr = await terms.create(
+    t = terms.create(name="scratch")
+    tr = terms.create(
         argv=["bash", "--noprofile", "--rcfile", "{rcfile}", "-i"],
         rc="PS1='$ '\nalias hi='echo rc-worked'",
     )
@@ -70,6 +70,10 @@ with Session.start(["python", "-c", "print('bye'); raise SystemExit(3)"]) as ses
     print(sess.poll(3000).text)
     assert sess.wait(3000) == 3
 ```
+
+## Rust crate
+
+By default the Rust crate is sync and runtime-free, exposing `PtyCore`, `SpawnOptions`, and `Utf8Decoder` for incremental UTF-8 decoding across chunk boundaries. Enable the optional `tokio` feature for `PtyWatch`, `PtyReader`, `PtyTextReader`, and `PtyEvent`.
 
 ## Tests
 

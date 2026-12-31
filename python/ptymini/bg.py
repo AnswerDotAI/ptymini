@@ -21,6 +21,7 @@ __all__ = ['DEFAULT_MAX_BUFFER_BYTES', 'DEFAULT_MAX_OUTPUT_BYTES', 'Cmd', 'start
 
 import itertools, os, re, signal, threading, time
 from fastcore.basics import BasicRepr, store_attr
+from fastcore.meta import delegates
 from ._core import PtyCore
 
 DEFAULT_MAX_BUFFER_BYTES = 1_000_000
@@ -120,15 +121,14 @@ def write_stdin(
     return session.read(max_output_bytes)
 
 
+@delegates(write_stdin, but='chars')
 def poll(
     sid:int,             # Session ID from `start_bgterm`
     wait_ms:int=0,       # Max ms to wait for output when none is unread (with `until`: for the match)
-    max_output_bytes:int=DEFAULT_MAX_OUTPUT_BYTES,  # Page size cap on returned bytes; None returns everything unread
-    until:str=None,      # Regex; return as soon as this call's accumulated unread text matches
-    settle_ms:int=0,     # Keep collecting until output stops for this long (at most `settle_ms` past the deadline)
+    **kwargs
 )->PollResult:
     "Wait for unread session output (or an `until` match, or settling), then return it without writing input."
-    return write_stdin(sid, "", wait_ms, max_output_bytes, until, settle_ms)
+    return write_stdin(sid, '', wait_ms, **kwargs)
 
 
 def read(
@@ -222,19 +222,15 @@ class Session:
         self.close_on_exit = close_on_exit
 
     @classmethod
+    @delegates(start_bgterm)
     def start(cls,
         cmd:Cmd=None,          # Command argv, or a string command line; None spawns `$SHELL`
-        cwd:str|os.PathLike=None, # Working directory for the child
-        env:dict=None,         # Child environment; None inherits this process's; `term` replaces its `TERM`
-        shell:bool=None,       # Run a string `cmd` via `/bin/sh -c`? None: yes when `cmd` is a string
-        encoding:str='utf-8',  # Decoding for `PollResult.text`
-        errors:str='replace',  # Decode error handling
-        max_buffer_bytes:int=DEFAULT_MAX_BUFFER_BYTES,  # Ring bound: how much unread output is retained
+        *,
         close_on_exit:bool=True,  # Close the session when a `with` block exits?
-        term:str='dumb',       # The child's `TERM`; `'dumb'` turns off colours and line editing in most programs
+        **kwargs
     )->Session:
         "Start a PTY-backed session and wrap it in `Session`."
-        return cls(start_bgterm(cmd, cwd, env, shell, encoding, errors, max_buffer_bytes, term), close_on_exit)
+        return cls(start_bgterm(cmd, **kwargs), close_on_exit)
 
     @classmethod
     def open(cls,

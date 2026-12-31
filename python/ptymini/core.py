@@ -143,7 +143,7 @@ class PtyRegistry:
 
     ```python
     async with PtyRegistry(argv=["/bin/bash"], cull_timeout=600) as reg:
-        sess = await reg.create("shell-1")
+        sess = reg.create("shell-1")
         task = asyncio.create_task(cull_loop(reg, interval=60))
     ```
     """
@@ -158,12 +158,12 @@ class PtyRegistry:
     def _next_name(self): return next(str(i) for i in itertools.count(1) if str(i) not in self.terms)
 
     @delegates(PtySession)
-    async def create(self,
+    def create(self,
         name:str=None,           # Existing name returns that session; None auto-numbers starting at `"1"`
         argv:list[str]=None,     # Spawn command; uses the registry default if None
         **kwargs
     )->PtySession:               # Existing or newly spawned session
-        """Return session `name` if it exists, or spawn and register a new one.
+        """Return session `name` if it exists, or spawn and register a new one on the running event loop.
 
         When `rc` is given, it is written as `.zshrc` inside a private directory removed automatically when the session exits. Pass `--rcfile {rcfile}` for Bash or `ZDOTDIR={rcdir}` for Zsh.
         """

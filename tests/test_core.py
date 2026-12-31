@@ -69,12 +69,12 @@ async def test_pty_session_attach_reports_gap_on_overflow():
 @pytest.mark.asyncio
 async def test_pty_registry_names_rc_cull_and_shutdown():
     async with PtyRegistry(argv=BASH) as terms:
-        ta = await terms.create(env=BENV)
+        ta = terms.create(env=BENV)
         assert ta.name == "1"
-        assert await terms.create(name="1") is ta
-        await terms.create(name="scratch", env=BENV)
+        assert terms.create(name="1") is ta
+        terms.create(name="scratch", env=BENV)
 
-        tr = await terms.create(
+        tr = terms.create(
             argv=["bash", "--noprofile", "--rcfile", "{rcfile}", "-i"],
             rc="PS1='$ '\n[[ $BASH_SOURCE == \"$RCDIR/.zshrc\" ]] && alias hi='echo rc-worked'",
             env=dict(BENV, RCDIR='wrong'), appendenv=dict(RCDIR='{rcdir}'),
