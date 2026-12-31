@@ -30,8 +30,9 @@ impl PyPtyCore {
         py: Python<'_>, argv: Vec<String>, cwd: Option<PathBuf>, env: Option<HashMap<String, String>>, rows: u16, cols: u16, buffer_bytes: i64, cooked: bool,
         appendenv: Option<HashMap<String, String>>, rc: Option<&str>) -> PyResult<Self> {
         if buffer_bytes <= 0 { return Err(PyValueError::new_err("buffer_bytes must be > 0")); }
-        let options = SpawnOptions { cwd: cwd.as_deref(), env: env.as_ref(), appendenv: appendenv.as_ref(), rc };
-        let core = py.detach(|| PtyCore::spawn_opts(&argv, options, rows, cols, buffer_bytes as usize, cooked))?;
+        let options =
+            SpawnOptions { cwd: cwd.as_deref(), env: env.as_ref(), appendenv: appendenv.as_ref(), rc, rows, cols, buffer_bytes: buffer_bytes as usize, cooked };
+        let core = py.detach(|| PtyCore::spawn(&argv, options))?;
         Ok(Self { core })
     }
 

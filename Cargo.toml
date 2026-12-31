@@ -25,9 +25,17 @@ name = "ptymini"
 test = false
 doctest = false
 
+[[test]]
+name = "tokio"
+required-features = ["tokio"]
+
+[features]
+tokio = ["dep:tokio"]
+
 [dependencies]
 libc.workspace = true
 tempfile = "3.20"
+tokio = { version = "1", features = ["rt", "sync"], optional = true }
 
 [profile.test]
 inherits = "release"
